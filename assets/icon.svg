@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Magpie Coze">
+  <defs>
+    <linearGradient id="sky" x2="0.92" y2="1">
+      <stop stop-color="#16baff"/>
+      <stop offset=".45" stop-color="#2856ed"/>
+      <stop offset="1" stop-color="#782ce2"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <rect width="256" height="256" rx="60" fill="url(#sky)"/>
+    <path fill="#89f5ff" d="M28 211 109 119l38 20-75 62-46 26 44-44z"/>
+    <path fill="#fff" d="M38 40c48 7 88 27 105 52 9-33 53-43 73-12l25 9-27 10c-8 53-48 89-109 83l-42 21 41-50C59 128 44 91 38 40Z"/>
+    <path fill="#b8dfff" d="M38 40c9 40 34 70 69 85l-3 28C61 132 43 91 38 40Z"/>
+    <path fill="#3937ba" d="M108 91q0-9 8-5l52 30q8 5 0 10l-52 30q-8 4-8-5Z"/>
+    <circle cx="187" cy="84" r="7" fill="#151952"/>
+  </g>
+</svg>

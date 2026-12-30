@@ -1,6 +1,6 @@
 {
   "name": "magpie-coze",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "magpie-coze · Coze for Magpie with OAuth, chat, Seedance, images, speech and credit tracking",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
@@ -14,6 +14,7 @@
     "ledger.mjs",
     "save.mjs",
     "README.md",
+    "assets",
     "LICENSE",
     "index.mjs",
     "tools.mjs",
@@ -50,6 +51,12 @@
   },
   "homepage": "https://github.com/Persim17/magpie-coze#readme",
   "magpie": {
+    "name": "Magpie Coze · 扣子",
+    "icon": "https://raw.githubusercontent.com/Persim17/magpie-coze/main/assets/icon.svg",
+    "summary": {
+      "zh": "一次登录扣子中国站，即可使用对话模型和 8 个 MCP 工具。用 Seedance 生成视频，制作图片和语音，查看积分余额与每次生成的估计消耗。",
+      "en": "Sign in to Coze China for chat and 8 MCP tools. Create Seedance videos, images and speech, check your credit balance and see estimated costs per generation."
+    },
     "maxConcurrency": 4
   }
 }

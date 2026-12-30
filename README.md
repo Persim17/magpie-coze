@@ -1,4 +1,11 @@
-# magpie-coze
+# Magpie Coze · 扣子
+
+![Magpie Coze · 扣子中国站的对话、视频、图片、语音和积分工具](assets/banner.svg)
+
+[![Tests](https://github.com/Persim17/magpie-coze/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Persim17/magpie-coze/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/Persim17/magpie-coze?color=335cec)](https://github.com/Persim17/magpie-coze/releases/latest)
+![Node.js 22.13+](https://img.shields.io/badge/Node.js-22.13%2B-23734d)
+[![License MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-6838d1)](LICENSE)
 
 **在 Magpie 里用扣子生成视频、图片和语音，查看每次生成前后的积分变化。**
 
@@ -20,6 +27,8 @@
 ```sh
 magpie plugin add github:Persim17/magpie-coze
 ```
+
+默认安装主分支。要固定到 [v2.1.0](https://github.com/Persim17/magpie-coze/releases/tag/v2.1.0)，请改用 `magpie plugin add github:Persim17/magpie-coze#v2.1.0`。
 
 ### 2. 登录并启用工具
 
