@@ -1,0 +1,55 @@
+{
+  "name": "magpie-coze",
+  "version": "2.0.0",
+  "description": "magpie-coze · Coze for Magpie with OAuth, chat, Seedance, images, speech and credit tracking",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "bin": {
+    "magpie-coze": "server.mjs"
+  },
+  "files": [
+    "server.mjs",
+    "billing.mjs",
+    "coze.mjs",
+    "ledger.mjs",
+    "save.mjs",
+    "README.md",
+    "LICENSE",
+    "index.mjs",
+    "tools.mjs",
+    "provider"
+  ],
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "magpie",
+    "coze",
+    "seedance",
+    "speech",
+    "image",
+    "video",
+    "opencode-plugin"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "3.25.76",
+    "@coze/cli": "0.3.11"
+  },
+  "private": true,
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Persim17/magpie-coze.git"
+  },
+  "homepage": "https://github.com/Persim17/magpie-coze#readme",
+  "magpie": {
+    "maxConcurrency": 4
+  }
+}
