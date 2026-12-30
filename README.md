@@ -14,7 +14,7 @@
 magpie plugin add github:Persim17/magpie-coze
 ```
 
-4. 在供应商中选择 **magpie-coze**，按提示在扣子官网授权。已有登录可直接验证。
+4. 在供应商中选择 **magpie-coze**，按提示在扣子官网授权。供应商 ID 为 `magpie-coze`，模型路径为 `magpie-coze/<模型 ID>`。从其他 ID 升级时，请同步更新模型选择。若未迁移授权，请使用原扣子账号登录，以便继续查看该账号的本地账本。
 5. 在「资料库 → MCP」确认插件工具只对需要的助手开启。通常显示为 `magpie-coze`。新建会话，要求助手「运行 check 和 credit_balance，检查连接和积分，不生成内容」。
 
 也可以从源码安装。以下命令使用包含新版供应商实现的主分支。要固定版本，请在安装依赖前用 `git checkout` 切换到已核对的提交。请保留安装目录。

@@ -2,7 +2,7 @@ import { withCli } from './cli.mjs'
 import { connection, Failure, fingerprint, requireInput } from './home.mjs'
 import { readInferenceModels } from './inference.mjs'
 
-export const MODEL = 'coze-home'
+export const MODEL = 'magpie-coze'
 export const DEFAULT_MODEL = 'doubao-seed-2-1-turbo-260628'
 const accounts = new Map()
 

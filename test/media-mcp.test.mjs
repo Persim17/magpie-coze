@@ -39,11 +39,11 @@ test('MCP stdio, three simulated generations, async video recorded before manual
   )
   writeFileSync(
     join(home, '.config/magpie/plugin-auth.json'),
-    JSON.stringify({ 'coze-home': { access: 'fake-only', accountId: 'test' } }),
+    JSON.stringify({ 'magpie-coze': { access: 'fake-only', accountId: 'test' } }),
   )
   writeFileSync(
     join(plugin, 'models.mjs'),
-    "export const MODEL='coze-home'; export async function resolveProject(){return '123'}",
+    "export const MODEL='magpie-coze'; export async function resolveProject(){return '123'}",
   )
   writeFileSync(
     join(plugin, 'cli.mjs'),

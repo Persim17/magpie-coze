@@ -10,7 +10,7 @@ function host(account) {
     client: {
       auth: {
         lock: async (opts, fn) => {
-          assert.equal(opts.path.id, 'coze-home')
+          assert.equal(opts.path.id, 'magpie-coze')
           return fn(account)
         },
       },
@@ -22,7 +22,8 @@ test('one plugin exposes chat, sign-in and the same eight tools as stdio', async
   const hooks = await host()
   const config = {}
   await hooks.config(config)
-  assert.equal(config.provider['coze-home'].name, 'magpie-coze')
+  assert.equal(config.provider['magpie-coze'].name, 'magpie-coze')
+  assert.equal(hooks.provider.id, 'magpie-coze')
   assert.equal(hooks.auth.provider, hooks.provider.id)
   assert.equal(hooks.auth.methods[0].authorize, authorize)
   assert.equal(Object.keys(hooks.tool).length, 8)
