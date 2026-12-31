@@ -87,12 +87,13 @@ export async function readCatalog(signal, read) {
 }
 
 export function connection({ access, projectId, signal, fetcher = fetch }) {
-  return async (endpoint, payload, { native = false, stream = false, timeout = 30000, abort = signal, envelope = false } = {}) => {
+  return async (endpoint, payload, { native = false, stream = false, timeout = 30000, abort = signal, envelope = false, headers: extra = {} } = {}) => {
     const url = new URL(endpoint, native ? 'https://integration.coze.cn' : 'https://code.coze.cn')
     const headers = {
       Authorization: 'Bearer ' + access,
       Accept: stream ? 'text/event-stream' : 'application/json',
       'Content-Type': 'application/json',
+      ...extra,
     }
     if (native) {
       headers['X-Coze-Project-Env'] = 'DEV'

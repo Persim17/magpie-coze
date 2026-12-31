@@ -10,10 +10,6 @@ function fixture() {
   const project = [{ name: 'cloud', display_name: 'Cloud' }]
   const native = [{ model_id: 'vision', input_types: [1, 2, 5], output_types: [1] }]
   const capabilities = [
-    { capability_type: 'image_gen', available_models: [
-      { model_name: 'new-image', display_name: 'Image', description: 'private' },
-      { model_name: 'old-image', is_pending_offline: true },
-    ] },
     { capability_type: 'video_gen', available_models: [
       { model_name: 'new-video' }, { model_name: 'blocked', has_model_access: false },
     ] },
@@ -34,6 +30,20 @@ function fixture() {
       case 'get_multimodal_models':
         if (JSON.parse(init.body).claw_id !== 'primary') throw Error('wrong agent')
         return Response.json({ data: { capabilities } })
+      case 'get_multimodal_model_catalog':
+        if (JSON.parse(init.body).project_id !== '12') throw Error('wrong project')
+        return Response.json({ data: { capabilities: [{
+          capability_type: 'image_gen',
+          models: [
+            {
+              model_name: 'new-image',
+              display_name: 'Image',
+              description: 'private',
+              constraints: { image_generation: { supported_operations: ['GENERATE'] } },
+            },
+            { model_name: 'old-image', is_pending_offline: true },
+          ],
+        }] } })
       default: throw Error('unexpected request')
     }
   }
@@ -45,16 +55,16 @@ test('discovery isolates accounts, deduplicates reads, refreshes models and excl
   const read = () => modelInventory('first', undefined, options)
   const [first, second] = await Promise.all([read(), read()])
   assert.deepEqual(first, second)
-  assert.equal(requests.length, 5)
+  assert.equal(requests.length, 6)
   assert.ok(!JSON.stringify(first).includes('private'))
   assert.deepEqual(first.chat.map(row => row.id), ['cloud', 'vision'])
-  assert.deepEqual(first.media.image.map(row => row.id), ['new-image', 'doubao-seedream-4-5-251128'])
+  assert.deepEqual(first.media.image.map(row => row.id), ['new-image'])
   assert.equal(first.media.video.filter(row => row.source === 'account').length, 1)
   assert.equal(first.media.video[0].id, 'new-video')
   project.push({ name: 'new-chat' }, { name: 'new-renderer', model_type: 'video' })
   native.push({ model_id: 'new-art', output_types: [2] })
   assert.equal((await read()).chat.length, 2)
-  assert.equal(requests.length, 5)
+  assert.equal(requests.length, 6)
   assert.equal((await route('first', 'new-chat', undefined, options)).projectId, '12')
   const updated = await read()
   assert.equal(updated.chat.length, 3)
@@ -84,6 +94,8 @@ test('explicit projects stay isolated during concurrent catalogue refreshes', as
         model_list: [{ name: projectId === '12' ? 'project-twelve' : 'project-thirteen' }],
       })
     }
+    if (endpoint === 'get_multimodal_model_catalog')
+      return Response.json({ data: { capabilities: [] } })
     if (url.includes('/agent/')) return Response.json({ agents: [] })
     if (url.includes('/llm/models/list')) return Response.json({ data: { model_info_list: [] } })
     throw Error('unexpected request')
@@ -127,7 +139,7 @@ test('optional capability lookup failure never invents media permission', async 
   assert.equal(requests.filter(name => name === 'get_multimodal_models').length, 1)
   assert.ok(state.media.video.every(item => item.source === 'builtin'))
   assert.equal(state.media.speech.length, 0)
-  assert.match(state.warnings[0], /媒体目录/)
+  assert.match(state.warnings[0], /视频和语音目录/)
 })
 
 test('media billing project preserves wide integer IDs and is cached per project', async () => {
@@ -176,7 +188,7 @@ test('check returns only public model metadata without generating content', asyn
     assert.equal(response.chat.length, 2)
     assert.equal(response.connected, true)
     assert.ok(!/mock-credential|projectId|primary|private/.test(JSON.stringify(response)))
-    assert.equal(requests.length, 5)
+    assert.equal(requests.length, 6)
   } finally {
     globalThis.fetch = original
     if (fixed == null) delete process.env.COZE_PROJECT_ID
@@ -234,7 +246,10 @@ test('native streaming withholds partial and unauthorized tool calls', async () 
 test('video marks a definitive HTTP rejection as not submitted', async () => {
   const original = globalThis.fetch
   try {
-    globalThis.fetch = async () => Response.json({ msg: 'forbidden' }, { status: 403 })
+    globalThis.fetch = async (url, init) => {
+      assert.equal(init.headers['x-request-from-coze-cli'], '1')
+      return Response.json({ msg: 'forbidden' }, { status: 403 })
+    }
     await assert.rejects(
       video(
         { prompt: 'test', model: '2.0' },

@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { writeFile } from 'node:fs/promises'
-import { connection, Failure, readCatalog, verify } from './home.mjs'
+import { setTimeout as pause } from 'node:timers/promises'
+import { connection, Failure, readCatalog } from './home.mjs'
 
 export const videoModels = {
   '2.0': 'doubao-seedance-2-0-260128',
@@ -37,6 +38,28 @@ async function capabilities(context) {
   return data.capabilities
 }
 
+async function imageCatalog(context) {
+  const data = await readCatalog(context.signal, () => connection(context)(
+    'https://www.coze.cn/api/coze_claw/resource/get_multimodal_model_catalog',
+    { project_id: context.projectId, capability_types: ['image_gen'], scene: 'canvas' },
+    { timeout: 5000 },
+  ))
+  if (!Array.isArray(data.capabilities)) throw new Failure(502, '无法识别图片模型目录')
+  return data.capabilities
+}
+
+async function mainSession(access, signal) {
+  const data = await connection({ access, signal })(
+    'https://www.coze.cn/api/coze_claw/agent/list',
+    { page_size: 20 },
+    { timeout: 8000 },
+  )
+  const session = String(data.agents?.find(agent => agent.is_main)?.main_session_id ?? '')
+  if (!/^[1-9]\d*$/.test(session))
+    throw new Failure(409, '当前账号没有可用的扣子主会话，无法提交图片任务')
+  return session
+}
+
 export async function discoverMedia(context, rows) {
   const media = { image: [], video: [], speech: [] }
   const notices = []
@@ -49,52 +72,132 @@ export async function discoverMedia(context, rows) {
   for (const row of rows.filter(available))
     include(mediaKind(row), row.model_id || row.name, row.display_name || row.show_name, 'project')
 
-  const groups = await capabilities(context).catch(() => {
-    context.signal?.throwIfAborted()
-    notices.push('扣子媒体目录暂不可用，仅展示项目返回和内置的选项。')
-    return []
-  })
-  if (!groups.length && !notices.length) notices.push('当前账号未返回媒体模型清单，内置选项不代表已开通。')
+  const [imageGroups, groups] = await Promise.all([
+    imageCatalog(context).catch(() => {
+      context.signal?.throwIfAborted()
+      notices.push('扣子图片模型目录暂不可用，仅展示项目返回的选项。')
+      return []
+    }),
+    capabilities(context).catch(() => {
+      context.signal?.throwIfAborted()
+      notices.push('扣子视频和语音目录暂不可用，仅展示项目返回和内置的选项。')
+      return []
+    }),
+  ])
+  for (const group of imageGroups) {
+    if (!available(group) || !Array.isArray(group.models)) continue
+    for (const row of group.models) {
+      const constraints = row.constraints?.image_generation
+      if (!available(row) ||
+          constraints?.supported_operations?.length &&
+            !constraints.supported_operations.includes('GENERATE'))
+        continue
+      include('image', row.model_name, row.display_name, 'account')
+    }
+  }
   for (const group of groups) {
+    const kind = mediaKind(group)
+    if (kind === 'image') continue
     if (!available(group) || !Array.isArray(group.available_models)) continue
     for (const row of group.available_models.filter(available)) {
-      include(mediaKind(group), row.model_name || row.model_id,
+      include(kind, row.model_name || row.model_id,
         row.display_name || row.show_name, 'account')
     }
   }
   for (const [alias, id] of Object.entries(videoModels))
     include('video', id, 'Seedance ' + alias, 'builtin')
-  include('image', 'doubao-seedream-4-5-251128', 'Seedream 4.5', 'builtin')
+  if (!Object.values(media).some(list => list.length))
+    notices.push('当前账号未返回媒体模型清单。')
   return { media, notices }
 }
 
 export async function generateImage(context, { prompt, size, images }, folder) {
-  const { model, projectId } = context
-  const request = connection({ ...context, signal: undefined })
-  const endpoint = new URL('https://integration.coze.cn/api/v3/images/generations')
-  endpoint.searchParams.set('project_id', projectId)
-  const raw = await request(endpoint.href, {
-    model, prompt, size, watermark: true, response_format: 'b64_json',
-    image: images?.length ? images : undefined,
-    optimize_prompt_options: { mode: 'standard' },
-    sequential_image_generation: 'disabled',
-    sequential_image_generation_options: { max_images: 1 },
-  }, { timeout: 180000, envelope: true })
-  const result = Array.isArray(raw.data) ? raw : verify(raw.data)
-  const output = result.data?.[0]
-  const meta = { requestedModel: model, reportedModel: result.model }
-  if (!output?.error && typeof output?.b64_json === 'string' && output.b64_json.length) {
-    const bytes = Buffer.from(output.b64_json, 'base64')
-    const extension = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpg'
-      : bytes.length >= 8 && bytes.readUInt32BE(0) === 0x89504e47 ? 'png'
-      : bytes.toString('ascii', 8, 12) === 'WEBP' ? 'webp' : null
-    if (extension) {
-      const path = join(folder, 'image.' + extension)
-      await writeFile(path, bytes, { flag: 'wx', mode: 0o600 })
-      return { ...meta, files: [path] }
-    }
+  const { access, model } = context
+  const signal = AbortSignal.timeout(180000)
+  const request = connection({ access, signal })
+  const scope = await mainSession(access, signal)
+  const image = {
+    project_id: scope,
+    gen_resource_type: 10,
+    image_operation_req_payload: {
+      operation_request: {
+        operation_type: 1,
+        generate_payload: {
+          count: 1,
+          model,
+          prompt,
+          size,
+          ratio: '1:1',
+          ...(images?.length ? { reference_urls: images } : {}),
+        },
+      },
+    },
   }
-  if (!output?.error && typeof output?.url === 'string' && output.url.startsWith('https://'))
-    return { ...meta, url: output.url, message: '接口仅返回临时图片链接，请及时保存。' }
-  throw new Failure(502, '未收到可保存的图片，请核对扣子任务状态')
+  const submitted = await request(
+    'https://www.coze.cn/api/coze_claw/video/gen_resource_async',
+    image,
+    { timeout: 30000 },
+  )
+  const taskId = submitted?.gen_resource_task_id
+  if (typeof taskId !== 'string' || !taskId.trim())
+    throw new Failure(502, '扣子未返回图片任务编号')
+
+  let artifact
+  try {
+    while (true) {
+      const status = await request(
+        'https://www.coze.cn/api/coze_claw/video/query_gen_resource_status',
+        { gen_resource_task_id: taskId },
+        { timeout: 15000 },
+      )
+      if (status.status === 1 || status.status === 2) {
+        await pause(1500, null, { signal })
+        continue
+      }
+      if (status.status === 4 || status.status === 5)
+        throw new Failure(502, status.error_msg || '扣子图片任务失败或已取消')
+      if (status.status !== 3) throw new Failure(502, '无法识别图片任务状态')
+      const result = status.image_operation_resp_payload?.operation_result
+      artifact = result?.artifacts?.[0]
+      if (!artifact || result.status === 3)
+        throw new Failure(502, result?.failures?.[0]?.message || '图片任务未返回产物')
+      break
+    }
+  } catch (error) {
+    if (error?.name === 'TimeoutError' || error?.status === 504)
+      throw new Failure(504, '图片任务尚未完成，请勿重复提交。任务号 ' + taskId)
+    throw error
+  }
+
+  let url = artifact.file_url
+  if (!url && artifact.file_uri) {
+    const resolved = await request(
+      'https://www.coze.cn/api/coze_claw/resource/get_url',
+      { uris: [artifact.file_uri] },
+      { timeout: 15000 },
+    )
+    url = resolved?.urls?.[0] ?? resolved?.data?.urls?.[0]
+  }
+  if (typeof url !== 'string' || !url.startsWith('https://'))
+    throw new Failure(502, '图片任务缺少可下载的 HTTPS 地址')
+  const response = await fetch(url, { signal, redirect: 'error' })
+  if (!response.ok) throw new Failure(502, '下载生成图片失败')
+  const declared = Number(response.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > 64 * 1024 * 1024)
+    throw new Failure(502, '生成图片超过大小限制')
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (!bytes.length || bytes.length > 64 * 1024 * 1024)
+    throw new Failure(502, '生成图片为空或超过大小限制')
+  const extension = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpg'
+    : bytes.length >= 8 && bytes.readUInt32BE(0) === 0x89504e47 ? 'png'
+    : bytes.toString('ascii', 8, 12) === 'WEBP' ? 'webp' : null
+  if (!extension) throw new Failure(502, '扣子返回了无法识别的图片格式')
+  const path = join(folder, 'image.' + extension)
+  await writeFile(path, bytes, { flag: 'wx', mode: 0o600 })
+  return {
+    requestedModel: model,
+    reportedModel: model,
+    taskId,
+    files: [path],
+  }
 }

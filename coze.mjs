@@ -47,7 +47,14 @@ export async function scope(access, kind, model) {
   access ??= await token()
   const signal = AbortSignal.timeout(45000)
   let projectId
-  if (model && !(kind === 'video' && Object.values(models).includes(model))) {
+  let selected = model
+  if (kind === 'image') {
+    const inventory = await modelInventory(access, signal)
+    selected ??= inventory.media.image?.[0]?.id
+    if (!selected || !inventory.media.image?.some(entry => entry.id === selected))
+      throw Error('参数错误，当前账号没有可用图片模型，请用 check 刷新目录。尚未提交任务。')
+    projectId = inventory.projectId
+  } else if (model && !(kind === 'video' && Object.values(models).includes(model))) {
     const inventory = await modelInventory(access, signal)
     if (!inventory.media[kind]?.some(entry => entry.id === model))
       throw Error('参数错误，未找到该类型的模型，请用 check 刷新目录。尚未提交任务。')
@@ -55,7 +62,12 @@ export async function scope(access, kind, model) {
   }
   projectId ??= await resolveProject(access, signal)
   return {
-    access, projectId: await resolveBillingProject(access, projectId, signal), signal, model,
+    access,
+    projectId: kind === 'video'
+      ? await resolveBillingProject(access, projectId, signal)
+      : projectId,
+    signal,
+    model: selected,
   }
 }
 export async function check({ refresh = false } = {}) {
@@ -123,6 +135,7 @@ export async function video(
     headers: {
       Authorization: 'Bearer ' + access,
       'Content-Type': 'application/json',
+      'x-request-from-coze-cli': '1',
     },
   })
   const raw = await r.json().catch(() => null)

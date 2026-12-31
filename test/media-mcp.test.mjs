@@ -69,19 +69,35 @@ test('MCP stdio: default and discovered models, single submissions and async vid
  globalThis.credits=100
  globalThis.fetch=async (url,init)=>{
    url=new URL(url)
-   if(init.headers.Authorization!=='Bearer fake-only')throw Error('not mocked')
-   if(url.pathname.endsWith('/credit/balance'))return Response.json({code:0,data:{total_remain_normalized:globalThis.credits.toFixed(2)}})
-   if(url.pathname.endsWith('/images/generations')){
-     const body=JSON.parse(init.body)
-     if(url.searchParams.get('project_id')!=='456'||init.headers['X-Coze-Project-Id'])throw Error('wrong image project')
-     if(body.model!=='image-v2'||body.response_format!=='b64_json'||!body.watermark||
-       body.optimize_prompt_options?.mode!=='standard'||body.sequential_image_generation_options?.max_images!==1)throw Error('wrong image request')
-     appendFileSync(process.env.HOME+'/images','1')
+   if(url.hostname==='media.coze.invalid'){
      globalThis.credits-=2
-     return Response.json({model:body.model,data:[{b64_json:'iVBORw0KGgo='}]})
+     return new Response(new Uint8Array([137,80,78,71,13,10,26,10]),{headers:{'content-type':'image/png'}})
+   }
+   if(init.headers.Authorization!=='Bearer fake-only')throw Error('not mocked')
+   if(url.pathname.endsWith('/agent/list'))return Response.json({data:{agents:[
+     {agent_id:'other',is_main:false,main_session_id:'111'},
+     {agent_id:'main',is_main:true,main_session_id:'456'},
+   ]}})
+   if(url.pathname.endsWith('/credit/balance'))return Response.json({code:0,data:{total_remain_normalized:globalThis.credits.toFixed(2)}})
+   if(url.pathname.endsWith('/video/gen_resource_async')){
+     const body=JSON.parse(init.body)
+     const request=body.image_operation_req_payload?.operation_request
+     const payload=request?.generate_payload
+     if(body.project_id!=='456'||body.gen_resource_type!==10||request?.operation_type!==1)throw Error('wrong image task')
+     if(payload?.model!=='image-v2'||!['private-sample','private-photo'].includes(payload?.prompt)||
+       payload?.size!=='2K'||payload?.ratio!=='1:1'||payload?.count!==1)throw Error('wrong image request')
+     appendFileSync(process.env.HOME+'/images','1')
+     return Response.json({code:0,data:{gen_resource_task_id:'image-task'}})
+   }
+   if(url.pathname.endsWith('/video/query_gen_resource_status')){
+     if(JSON.parse(init.body).gen_resource_task_id!=='image-task')throw Error('wrong image task id')
+     return Response.json({code:0,data:{status:3,image_operation_resp_payload:{operation_result:{
+       status:0,artifacts:[{file_url:'https://media.coze.invalid/image.png'}],
+     }}}})
    }
    if(url.pathname.endsWith('/tasks')&&init.method==='POST'){
      if(url.searchParams.get('project_id')!=='456'||init.headers['X-Coze-Project-Id'])throw Error('wrong video project')
+     if(init.headers['x-request-from-coze-cli']!=='1')throw Error('missing video client header')
      appendFileSync(process.env.HOME+'/submits','1')
      const model=JSON.parse(init.body).model
      return Response.json({id:model==='video-v2'?'new-video':'mock123',model})
@@ -112,14 +128,15 @@ test('MCP stdio: default and discovered models, single submissions and async vid
     return JSON.parse(r.content[0].text)
   }
   const image = await call('image', { prompt: 'private-sample' })
-  assert.equal(image.billing.estimatedSpent, 5)
+  assert.equal(image.reportedModel, 'image-v2')
+  assert.equal(image.billing.estimatedSpent, 2)
   const speech = await call('speech', { text: 'private-voice' })
   assert.equal(speech.billing.estimatedSpent, 0.23)
   const task = await call('video_create', { prompt: 'private-clip' })
-  assert.equal(task.billing.before, 94.77)
+  assert.equal(task.billing.before, 97.77)
   await wait(15800)
   const rec = await call('credit_history', { taskId: task.taskId })
-  assert.equal(rec.records[0].estimatedSpent, 20)
+  assert.equal(rec.records[0].estimatedSpent, 23)
   const status = await call('video_status', { taskId: task.taskId })
   assert.equal(status.billing.after, 74.77)
   assert.equal(status.usageTokens, 500)
@@ -134,7 +151,7 @@ test('MCP stdio: default and discovered models, single submissions and async vid
   assert.equal(picture.billing.model, 'image-v2')
   assert.equal(picture.billing.estimatedSpent, 2)
   assert.equal(readFileSync(picture.files[0]).length, 8)
-  assert.equal(readFileSync(join(home, 'images'), 'utf8'), '1')
+  assert.equal(readFileSync(join(home, 'images'), 'utf8'), '11')
   const extra = await call('video_create', { prompt: 'private-video', model: 'video-v2' })
   assert.equal(extra.taskId, 'new-video')
   assert.equal(extra.reportedModel, 'video-v2')

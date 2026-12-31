@@ -172,7 +172,7 @@ async function generate(type, input, options, image) {
     type === 'audio' ? 'speech' : 'image',
     image?.model ?? null,
     async (context) => {
-      if (image?.model) return generateImage(context, image, folder)
+      if (type === 'image') return generateImage(context, image, folder)
       const { access } = context
       const result = await cli(
         ['generate', type, '--stdin', '--output-path', folder, ...options],
@@ -199,8 +199,8 @@ tool(
     report,
   {
     prompt,
-    model: modelId.optional().describe('可选，使用 check 返回的 media.image 中的 id；省略则使用 CLI 默认模型'),
-    size: z.enum(['2K', '4K']).default('2K'),
+    model: modelId.optional().describe('可选，使用 check 返回的 media.image 中的 id；省略则使用账号可用目录中的首个图片模型'),
+    size: z.enum(['1.5K', '2K']).default('2K'),
     images: z.array(ref).max(4).optional(),
   },
   (args) =>

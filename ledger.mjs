@@ -250,7 +250,7 @@ export function createLedger({
   }
   async function invoke(kind, model, fn) {
     const a = await auth()
-    const ctx = kind === 'video' || (kind === 'image' && model)
+    const ctx = kind === 'video' || kind === 'image'
       ? await resolve(a.access, kind, model)
       : { access: a.access }
     const start = clock()
