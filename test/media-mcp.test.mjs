@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 
-test('MCP stdio, three simulated generations, async video recorded before manual status', async (t) => {
+test('MCP stdio: default and discovered models, single submissions and async video billing', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'media-mcp-test-'))
   const app = join(home, 'app')
   const plugin = join(app, 'provider')
@@ -33,17 +33,18 @@ test('MCP stdio, three simulated generations, async video recorded before manual
     join(app, 'node_modules'),
     'junction',
   )
-  writeFileSync(
-    join(plugin, 'inference.mjs'),
-    'export async function readInferenceModels(){return []}',
-  )
+  for (const name of ['media', 'home']) {
+    copyFileSync(new URL('../provider/' + name + '.mjs', import.meta.url), join(plugin, name + '.mjs'))
+  }
   writeFileSync(
     join(home, '.config/magpie/plugin-auth.json'),
     JSON.stringify({ 'magpie-coze': { access: 'fake-only', accountId: 'test' } }),
   )
   writeFileSync(
     join(plugin, 'models.mjs'),
-    "export const MODEL='magpie-coze'; export async function resolveProject(){return '123'}",
+    `export const MODEL='magpie-coze'
+     export async function resolveProject(){return '123'}
+     export async function modelInventory(){return {projectId:'123',media:{image:[{id:'image-v2'}],video:[{id:'video-v2'}]}}}`,
   )
   writeFileSync(
     join(plugin, 'cli.mjs'),
@@ -66,11 +67,20 @@ test('MCP stdio, three simulated generations, async video recorded before manual
  import {appendFileSync} from 'node:fs'
  globalThis.credits=100
  globalThis.fetch=async (url,init)=>{
+   url=new URL(url)
    if(init.headers.Authorization!=='Bearer fake-only')throw Error('not mocked')
    if(url.pathname.endsWith('/credit/balance'))return Response.json({code:0,data:{total_remain_normalized:globalThis.credits.toFixed(2)}})
+   if(url.pathname.endsWith('/images/generations')){
+     const body=JSON.parse(init.body)
+     if(body.model!=='image-v2'||body.response_format!=='b64_json'||!body.watermark)throw Error('wrong image request')
+     appendFileSync(process.env.HOME+'/images','1')
+     globalThis.credits-=2
+     return Response.json({model:body.model,data:[{b64_json:'iVBORw0KGgo='}]})
+   }
    if(url.pathname.endsWith('/tasks')&&init.method==='POST'){
      appendFileSync(process.env.HOME+'/submits','1')
-     return Response.json({id:'mock123'})
+     const model=JSON.parse(init.body).model
+     return Response.json({id:model==='video-v2'?'new-video':'mock123',model})
    }
    if(url.pathname.endsWith('/tasks/mock123')&&init.method==='GET'){
      globalThis.credits=74.77
@@ -110,6 +120,21 @@ test('MCP stdio, three simulated generations, async video recorded before manual
   assert.equal(status.usageTokens, 500)
   assert.equal((await call('credit_history')).records.length, 3)
   assert.equal(readFileSync(join(home, 'submits'), 'utf8'), '1')
+  const rejected = await client.callTool({ name: 'video_create', arguments: { model: 'image-v2', prompt: 'test' } })
+  assert.equal(rejected.isError, true)
+  assert.match(rejected.content[0].text, /尚未提交/)
+  assert.equal((await call('credit_history')).records.length, 3)
+  const picture = await call('image', { prompt: 'private-photo', model: 'image-v2' })
+  assert.equal(picture.reportedModel, 'image-v2')
+  assert.equal(picture.billing.model, 'image-v2')
+  assert.equal(picture.billing.estimatedSpent, 2)
+  assert.equal(readFileSync(picture.files[0]).length, 8)
+  assert.equal(readFileSync(join(home, 'images'), 'utf8'), '1')
+  const extra = await call('video_create', { prompt: 'private-video', model: 'video-v2' })
+  assert.equal(extra.taskId, 'new-video')
+  assert.equal(extra.reportedModel, 'video-v2')
+  assert.equal(extra.billing.model, 'video-v2')
+  assert.equal(readFileSync(join(home, 'submits'), 'utf8'), '11')
   assert(
     !readFileSync(
       join(home, '.local/share/magpie-coze-media/ledger/credits.sqlite'),

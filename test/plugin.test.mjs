@@ -30,7 +30,7 @@ test('one plugin exposes chat, sign-in and the same eight tools as stdio', async
   assert.deepEqual(Object.keys(hooks.tool), Object.keys(definitions))
   await assert.rejects(hooks.tool.check.execute({}), /登录 magpie-coze/)
   await assert.rejects(
-    hooks.tool.video_create.execute({ prompt: 'sample', model: 'unknown' }),
+    hooks.tool.video_create.execute({ prompt: 'sample', model: 'bad/model' }),
     /参数错误/,
   )
   await assert.rejects(

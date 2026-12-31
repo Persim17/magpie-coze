@@ -3,39 +3,65 @@ import { connection, Failure, problem, verify, decode } from './home.mjs'
 import { normalizeTools } from './tool-protocol.mjs'
 
 export async function readInferenceModels(context) {
-  const result = await connection(context)('/api/v1/integration/llm/models/list', {}, { native: true })
+  const result = await connection(context)('/api/v1/integration/llm/models/list', {}, { native: true, timeout: 8000 })
   if (Array.isArray(result.model_info_list)) return result.model_info_list
   throw new Failure(502, '无法读取原生模型清单')
 }
 
-export async function* events(response, signal) {
+export async function* events(response, signal, idleMs = 90000) {
   const reader = response.body?.getReader()
   if (!reader) throw new Failure(502, '未收到响应内容')
   const decoder = new TextDecoder()
   let tail = ''
+  let data = ''
+  let timeout
+  const idle = new AbortController()
+  const active = AbortSignal.any([signal, idle.signal])
   const stop = () => reader.cancel().catch(() => {})
-  signal.addEventListener('abort', stop, { once: true })
+  const reset = () => {
+    clearTimeout(timeout)
+    timeout = setTimeout(() => idle.abort(new Failure(504, '模型长时间没有响应')), idleMs)
+  }
+  active.addEventListener('abort', stop, { once: true })
+  reset()
   try {
     while (true) {
-      signal.throwIfAborted()
+      active.throwIfAborted()
       const { done, value } = await reader.read()
-      signal.throwIfAborted()
-      const lines = (tail + decoder.decode(value, { stream: !done })).split('\n')
+      active.throwIfAborted()
+      const lines = (tail + decoder.decode(value, { stream: !done })).split(/\r?\n/)
       tail = done ? '' : lines.pop()
-      if (tail.length > 8388608) throw new Failure(502, '响应事件过大')
+      if (done) lines.push('')
       for (const line of lines) {
-        if (!line.startsWith('data:')) continue
-        const data = line.substring(5).trim()
-        if (data === '[DONE]') {
-          yield { done: true }
-          return
+        if (line.startsWith('data:')) {
+          const text = line.substring(5).trim()
+          if (data && /^[{\[]/.test(data) && /[}\]]$/.test(data) && /^(?:\{|\[DONE\])/.test(text)) {
+            let parsed
+            try { parsed = decode(data) } catch {}
+            if (parsed) {
+              reset()
+              yield verify(parsed)
+              data = ''
+            }
+          }
+          data += (data ? '\n' : '') + text
+          if (data.length > 8388608) throw new Failure(502, '响应事件过大')
+        } else if (!line && data) {
+          if (data === '[DONE]') {
+            yield { done: true }
+            return
+          }
+          reset()
+          yield verify(decode(data))
+          data = ''
         }
-        if (data) yield verify(decode(data))
       }
+      if (tail.length + data.length > 8388608) throw new Failure(502, '响应事件过大')
       if (done) break
     }
   } finally {
-    signal.removeEventListener('abort', stop)
+    clearTimeout(timeout)
+    active.removeEventListener('abort', stop)
     await stop()
     reader.releaseLock()
   }
@@ -43,7 +69,7 @@ export async function* events(response, signal) {
 
 async function* nativeStream(context, signal) {
   const { body } = context
-  const policy = normalizeTools(body)
+  const policy = context.toolOptions
   const messages = []
   const system = []
   for (const message of body.messages) {
@@ -66,7 +92,7 @@ async function* nativeStream(context, signal) {
     { native: true, stream: true, abort: signal })
   let reason
   let usage
-  for await (const frame of events(upstream, signal)) {
+  for await (const frame of events(upstream, signal, context.idleMs)) {
     if (frame.done) {
       reason ??= 'stop'
       break
@@ -75,12 +101,13 @@ async function* nativeStream(context, signal) {
     const choice = frame.choices?.[0]
     if (choice?.finish_reason) reason = choice.finish_reason
     if (choice?.delta) yield { delta: choice.delta }
+    else if (choice?.message) yield { delta: choice.message }
   }
   if (!reason) throw new Failure(502, '原生模型回复中断')
   yield { reason, usage }
 }
 
-function accumulator() {
+function accumulator(policy) {
   const calls = new Map()
   const message = { role: 'assistant', content: '' }
   function add(delta) {
@@ -89,6 +116,8 @@ function accumulator() {
       message.reasoning_content = (message.reasoning_content || '') + delta.reasoning_content
     for (const fragment of delta.tool_calls ?? []) {
       const slot = fragment.index ?? 0
+      if (!Number.isSafeInteger(slot) || slot < 0 || fragment.type && fragment.type !== 'function')
+        throw new Failure(502, '无效的工具调用分片')
       if (!calls.has(slot)) calls.set(slot, { type: 'function', function: { arguments: '', name: '' } })
       const call = calls.get(slot)
       if (fragment.id) call.id = fragment.id
@@ -97,14 +126,25 @@ function accumulator() {
   }
   function finish() {
     if (calls.size) {
+      if (!policy?.active || (policy.parallelToolCalls === false && calls.size > 1))
+        throw new Failure(502, '模型返回了不允许的工具调用')
+      const forced = policy.toolChoice?.function?.name
       message.tool_calls = Array.from(calls.keys()).sort((left, right) => left - right).map(slot => {
         const call = calls.get(slot)
         call.id ||= 'call_' + randomUUID()
         call.function.arguments ||= '{}'
+        const name = call.function.name
+        if ((forced && name !== forced) || !policy.tools.some(tool => tool.function.name === name))
+          throw new Failure(502, '模型请求了未授权的工具')
+        const args = decode(call.function.arguments)
+        if (!args || typeof args !== 'object' || Array.isArray(args))
+          throw new Failure(502, '模型返回的工具参数必须是 JSON 对象')
         return call
       })
       message.content ||= null
-    } else if (!message.content.trim()) throw new Failure(502, '未收到可显示的回复')
+    } else if (policy?.toolChoice === 'required' || policy?.toolChoice?.function)
+      throw new Failure(502, '模型没有按要求调用工具')
+    else if (!message.content.trim()) throw new Failure(502, '未收到可显示的回复')
     return message
   }
   return { add, finish }
@@ -118,12 +158,26 @@ export async function completion(context, source) {
     id: 'chatcmpl-' + randomUUID(), model: context.model,
     created: Math.trunc(Date.now() / 1000),
   }
-  const buffer = accumulator()
+  const buffer = accumulator(context.toolOptions)
   async function* frames() {
     for await (const item of iterator) {
-      if (item.delta) buffer.add(item.delta)
+      if (item.delta) {
+        buffer.add(item.delta)
+        if (item.delta.tool_calls) {
+          const { tool_calls, ...visible } = item.delta
+          if (Object.keys(visible).length) yield { delta: visible }
+          continue
+        }
+      }
       if (item.reason) {
         const message = buffer.finish()
+        if (item.reason === 'tool_calls' && !message.tool_calls?.length)
+          throw new Failure(502, '模型未返回完整的工具调用')
+        if (message.tool_calls?.length) {
+          if (!['tool_calls', 'stop'].includes(item.reason))
+            throw new Failure(502, '工具调用被截断')
+          yield { delta: { tool_calls: message.tool_calls.map((call, index) => ({ ...call, index })) } }
+        }
         const reason = message.tool_calls?.length ? 'tool_calls' : item.reason
         yield { message, reason, usage: item.usage }
         return
@@ -196,5 +250,6 @@ export async function completion(context, source) {
 
 export function inference(context) {
   const { model, responseModel, stream } = context.body
-  return completion({ ...context, model: responseModel ?? model, stream }, signal => nativeStream(context, signal))
+  const request = { ...context, model: responseModel ?? model, stream, toolOptions: normalizeTools(context.body) }
+  return completion(request, signal => nativeStream(request, signal))
 }

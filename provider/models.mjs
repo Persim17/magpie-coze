@@ -1,6 +1,7 @@
 import { withCli } from './cli.mjs'
-import { connection, Failure, fingerprint, requireInput } from './home.mjs'
+import { connection, Failure, fingerprint, readCatalog, requireInput, transient } from './home.mjs'
 import { readInferenceModels } from './inference.mjs'
+import { available, discoverMedia, mediaKind } from './media.mjs'
 
 export const MODEL = 'magpie-coze'
 export const DEFAULT_MODEL = 'doubao-seed-2-1-turbo-260628'
@@ -10,17 +11,21 @@ function enabled(name) {
   return ['yes', 'true', '1'].includes(process.env[name]?.toLowerCase())
 }
 
-function account(access) {
+function account(access, override) {
   const scope = ['COZE_PROJECT_ID', 'COZE_ORG_ID', 'COZE_SPACE_ID'].map(name => {
     const id = process.env[name]?.trim() || ''
     requireInput(!id || /^[1-9]\d*$/.test(id), name + ' 必须为正整数')
     return id
   })
+  if (override != null) scope[0] = String(override)
   const key = fingerprint(access, scope, enabled('COZE_NATIVE_ONLY'))
   const previous = accounts.get(key)
   if (previous?.until > Date.now()) return previous
   const [fixed, organization, space] = scope
-  const state = { project: fixed, fixed, organization, space, until: Date.now() + 300000 }
+  const state = {
+    project: fixed, fixed, organization, space, until: Date.now() + 300000,
+    previous: previous?.snapshot ?? previous?.previous,
+  }
   accounts.set(key, state)
   if (accounts.size > 24) accounts.delete(accounts.keys().next().value)
   return state
@@ -49,7 +54,7 @@ function projects(data) {
   return known.length ? known : unknown
 }
 
-async function discover(access, state, signal, { cli = withCli, listProjects }) {
+async function discover(access, state, signal, { cli = withCli, listProjects, readOnly }) {
   if (listProjects) return projects(await listProjects(access, signal))
   return cli(access, async invoke => {
     const call = (...args) => invoke(args, { signal })
@@ -93,7 +98,7 @@ async function discover(access, state, signal, { cli = withCli, listProjects }) 
       }
     }
     if (failed) throw failed
-    if (!enabled('COZE_AUTO_CREATE_PROJECT')) return []
+    if (readOnly || !enabled('COZE_AUTO_CREATE_PROJECT')) return []
     const result = await call('code', 'project', 'create', '--type', 'general',
       '--chat-mode', 'ask', '--message', 'magpie-coze', ...flags(organization, space))
     const id = result.project_id ?? result.id ?? result.project?.id
@@ -119,7 +124,8 @@ export async function resolveProject(access, signal, options = {}) {
 }
 
 async function projectCatalog(context) {
-  const request = connection(context)
+  const fetchJson = connection(context)
+  const request = (path, body) => fetchJson(path, body, { timeout: 8000 })
   const info = await request('/api/ideserver_api/project/get_vibe_project',
     '{"project_id":' + context.projectId + '}')
   const { space_id, project_type } = info.project_info ?? info
@@ -132,17 +138,13 @@ async function projectCatalog(context) {
   return list(data, 'model_list')
 }
 
-function available(row) {
-  return row && !row.is_offline && !row.is_pending_offline &&
-    row.has_model_access !== false && row.is_available !== false
-}
-
-const title = row => row.display_name || row.show_name || row.model_name || row.name || row.model_id
+const title = row => [row.display_name, row.show_name, row.model_name, row.name, row.model_id]
+  .find(value => typeof value === 'string' && value.trim())
 const keyOf = row => title(row).toLowerCase().replace(/[\s_.-]/g, '')
 
 export function describe(id, row, native) {
   const inputs = new Set(['text'])
-  if (native) {
+  if (native && Array.isArray(row.input_types)) {
     for (const kind of row.input_types ?? []) {
       const type = ['text', 'image', 'file', 'audio', 'video'][kind - 1]
       if (type) inputs.add(type)
@@ -152,8 +154,8 @@ export function describe(id, row, native) {
     image: types.has('image'), video: types.has('video'), text: true,
     pdf: types.has('file'), audio: types.has('audio'),
   })
-  const params = (row.config_param || []).map(param => param.name)
-  const reasoning = Boolean(row.capability?.includes('推理能力') ||
+  const params = Array.isArray(row.config_param) ? row.config_param.map(param => param?.name) : []
+  const reasoning = Boolean(row.capability?.includes?.('推理能力') ||
     (native && params.some(name => ['thinking_type', 'reasoning_effort'].includes(name))))
   const traits = { reasoning, attachment: inputs.size > 1,
     temperature: native && (!params.length || params.includes('temperature')) }
@@ -172,14 +174,14 @@ function combine(projectRows, directRows, nativeOnly) {
   const native = new Map()
   const labels = new Map()
   for (const row of projectRows.filter(available)) {
-    if (!row.name) continue
+    if (typeof row.name !== 'string' || !row.name.trim() || mediaKind(row)) continue
     labels.set(keyOf(row), row.name)
     if (!nativeOnly) catalog.set(row.name, describe(row.name, row, false))
   }
   const ids = new Set(labels.values())
   for (const row of directRows.filter(available)) {
     const remote = row.name || row.model_id
-    if (!remote) continue
+    if (typeof remote !== 'string' || !remote.trim() || mediaKind(row)) continue
     const id = ids.has(remote) ? remote : labels.get(keyOf(row)) || remote
     native.set(id, remote)
     native.set(remote, remote)
@@ -188,45 +190,108 @@ function combine(projectRows, directRows, nativeOnly) {
   return { catalog, native }
 }
 
-export async function directModels(access, signal, options = {}) {
-  const state = account(access)
-  const chosen = options.projectId ?? await resolveProject(access, signal, options)
-  requireInput(validId(chosen), '项目编号无效')
-  const ids = options.projectId || state.fixed ? [chosen] : [chosen, ...(state.candidates || [])]
-  const nativeOnly = enabled('COZE_NATIVE_ONLY')
-  let missing
-  for (const projectId of new Set(ids)) {
-    const context = { ...options, access, signal, projectId }
-    let rows
-    try {
-      rows = await projectCatalog(context)
-    } catch (error) {
-      signal?.throwIfAborted()
-      if (error.status === 404) {
-        missing = error
-        continue
-      }
-      if (!nativeOnly || error.status === 401) throw error
-      rows = []
-    }
-    const direct = await readInferenceModels(context).catch(error => {
-      signal?.throwIfAborted()
-      if (nativeOnly || error.status === 401 || !rows.length) throw error
-      return []
-    })
-    const result = combine(rows, direct, nativeOnly)
-    if (!options.projectId || options.projectId === state.project) Object.assign(state, result, { project: projectId })
-    return result.catalog
+const sources = { project: projectCatalog, native: readInferenceModels }
+
+async function loadSource(source, context, previous) {
+  const now = Date.now()
+  try {
+    const rows = await readCatalog(context.signal, () => sources[source](context))
+    return { rows, time: now }
+  } catch (error) {
+    context.signal?.throwIfAborted()
+    if (error.status === 401) throw error
+    if (transient(error) && previous?.time > now - 900000)
+      return { ...previous, error, cached: true }
+    return { rows: [], error }
   }
-  if (!state.fixed) state.until = 0
-  throw missing
 }
 
-export async function route(access, model, signal) {
-  const state = account(access)
-  if (!state.catalog || (!state.catalog.has(model) && !state.native.has(model))) await directModels(access, signal)
-  const remote = state.native.get(model)
-  if (!remote && (enabled('COZE_NATIVE_ONLY') || !state.catalog.has(model)))
+async function refreshCatalog(state, access, signal, options) {
+  const chosen = state.fixed || await resolveProject(access, signal, options)
+  requireInput(validId(chosen), '项目编号无效')
+  const ids = state.fixed ? [chosen] : [chosen, ...(state.candidates || [])]
+  const nativeOnly = enabled('COZE_NATIVE_ONLY')
+  for (const projectId of new Set(ids)) {
+    const context = { ...options, access, signal, projectId }
+    const last = state.snapshot ?? state.previous
+    const previous = last?.projectId === projectId ? last : null
+    const [project, native] = await Promise.all([
+      loadSource('project', context, previous?.project),
+      loadSource('native', context, previous?.native),
+    ])
+    signal?.throwIfAborted()
+    if (nativeOnly && native.error && !native.cached) throw native.error
+    if (project.error?.status === 404 && !native.rows.length) continue
+    const result = combine(project.rows, native.rows, nativeOnly)
+    if (!result.catalog.size && (project.error || native.error)) throw native.error ?? project.error
+    const warnings = []
+    for (const [name, part] of [['项目', project], ['原生', native]]) {
+      if (part.error) warnings.push(name + '目录暂不可用' + (part.cached ? '，使用最近缓存' : ''))
+    }
+    const snapshot = {
+      projectId, project, native, warnings, catalog: result.catalog, routes: result.native,
+      expires: Date.now() + (warnings.length ? 30000 : 300000),
+    }
+    state.project = projectId
+    state.snapshot = snapshot
+    delete state.previous
+    return snapshot
+  }
+  state.until = 0
+  throw new Failure(404, '未找到可用的扣子项目，请检查 COZE_PROJECT_ID')
+}
+
+async function snapshot(access, signal, options, wanted) {
+  signal?.throwIfAborted()
+  const state = account(access, options.projectId)
+  const current = state.snapshot
+  const missing = wanted && !current?.catalog.has(wanted) && !current?.routes.has(wanted)
+  if (!options.refresh && !missing && current?.expires > Date.now()) return current
+  if (!state.loading) {
+    state.loading = refreshCatalog(state, access, signal, options)
+      .catch(error => {
+        if (error.status === 401 || error.status === 403) state.until = 0
+        throw error
+      })
+      .finally(() => { delete state.loading })
+  }
+  const result = await state.loading
+  signal?.throwIfAborted()
+  return result
+}
+
+export async function directModels(access, signal, options = {}) {
+  return (await snapshot(access, signal, { refresh: true, ...options })).catalog
+}
+
+export async function modelInventory(access, signal, options = {}) {
+  const result = await snapshot(access, signal, { ...options, readOnly: true })
+  const { projectId, project, native, catalog, routes, warnings } = result
+  if (!result.capabilities) {
+    result.capabilities = discoverMedia({ ...options, access, projectId, signal },
+      [...project.rows, ...native.rows]).catch(error => {
+      delete result.capabilities
+      throw error
+    })
+  }
+  const { media, notices } = await result.capabilities
+  signal?.throwIfAborted()
+  return {
+    projectId,
+    llmCount: native.rows.filter(row => available(row) && !mediaKind(row)).length,
+    chat: Array.from(catalog, ([id, model]) => ({
+      id, name: model.name, channel: routes.has(id) ? 'native' : 'project',
+    })),
+    media, warnings: [...warnings, ...notices],
+  }
+}
+
+export async function route(access, model, signal, options = {}) {
+  const result = await snapshot(access, signal, options, model)
+  const remote = result.routes.get(model)
+  if (!remote && !result.catalog.has(model)) {
+    if (result.warnings.length) throw new Failure(503, '模型目录不完整，请稍后刷新')
     throw new Failure(400, '此模型不在当前账号的可用目录中，请刷新模型列表')
-  return { projectId: state.project, remote }
+  }
+  return { projectId: result.projectId, remote }
 }

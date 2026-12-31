@@ -6,6 +6,7 @@ import { createLedger } from './ledger.mjs'
 import { check, cli, video, models } from './coze.mjs'
 import { balance, usage } from './billing.mjs'
 import { saveVideo } from './save.mjs'
+import { generateImage } from './provider/media.mjs'
 const root = join(homedir(), 'Downloads', 'Coze-Media')
 
 export const definitions = Object.create(null)
@@ -59,7 +60,10 @@ const ref = z
     }
   })
   .describe('公开 HTTPS 图片地址')
-tool('check', '免费检查 magpie-coze 项目登录，不生成内容。', {}, check, true)
+const modelId = z.string().regex(/^[\w.-]{1,128}$/)
+tool('check', '检查登录并列出聊天、图片、视频和语音模型。只读，不生成内容。', {
+  refresh: z.boolean().default(false).describe('跳过缓存，重新读取模型目录'),
+}, check, true)
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 tool(
   'credit_balance',
@@ -104,7 +108,7 @@ tool(
     report,
   {
     prompt,
-    model: z.enum(['2.0', '1.5-pro']).default('2.0'),
+    model: modelId.default('2.0').describe('2.0、1.5-pro 或 check 返回的 media.video 中的 id'),
     duration: z.number().int().min(4).max(12).default(4),
     resolution: z.enum(['480p', '720p', '1080p']).default('480p'),
     ratio: z
@@ -119,7 +123,7 @@ tool(
       throw Error('使用尾帧时请同时提供首帧')
     const result = await getLedger().invoke(
       'video',
-      models[args.model],
+      Object.hasOwn(models, args.model) ? models[args.model] : args.model,
       (ctx) => video(args, ctx),
     )
     if (result.taskId) {
@@ -161,13 +165,15 @@ tool(
     return result
   },
 )
-async function generate(type, input, options) {
+async function generate(type, input, options, image) {
   await mkdir(root, { recursive: true, mode: 0o700 })
   const folder = await mkdtemp(join(root, type + '-'))
   return getLedger().invoke(
     type === 'audio' ? 'speech' : 'image',
-    null,
-    async ({ access }) => {
+    image?.model ?? null,
+    async (context) => {
+      if (image?.model) return generateImage(context, image, folder)
+      const { access } = context
       const result = await cli(
         ['generate', type, '--stdin', '--output-path', folder, ...options],
         input,
@@ -192,15 +198,15 @@ tool(
     report,
   {
     prompt,
+    model: modelId.optional().describe('可选，使用 check 返回的 media.image 中的 id；省略则使用 CLI 默认模型'),
     size: z.enum(['2K', '4K']).default('2K'),
     images: z.array(ref).max(4).optional(),
   },
-  ({ prompt, size, images = [] }) =>
-    generate('image', prompt, [
-      '--size',
-      size,
-      ...images.flatMap((i) => ['--image', i]),
-    ]),
+  (args) =>
+    generate('image', args.prompt, [
+      '--size', args.size,
+      ...(args.images ?? []).flatMap(url => ['--image', url]),
+    ], args),
 )
 tool(
   'speech',

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { setTimeout as pause } from 'node:timers/promises'
 
 export class Failure extends Error {
   constructor(status, message) {
@@ -68,8 +69,25 @@ export function verify(data, status = 200) {
   return data
 }
 
+export function transient(error) {
+  return error?.retryable === true || error?.name === 'TimeoutError' ||
+    ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'ECONNREFUSED'].includes(error?.cause?.code ?? error?.code)
+}
+
+export async function readCatalog(signal, read) {
+  signal?.throwIfAborted()
+  try {
+    return await read()
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (!transient(error)) throw error
+    await pause(250, null, { signal })
+    return read()
+  }
+}
+
 export function connection({ access, projectId, signal, fetcher = fetch }) {
-  return async (endpoint, payload, { native = false, stream = false, timeout = 30000, abort = signal } = {}) => {
+  return async (endpoint, payload, { native = false, stream = false, timeout = 30000, abort = signal, envelope = false } = {}) => {
     const url = new URL(endpoint, native ? 'https://integration.coze.cn' : 'https://code.coze.cn')
     const headers = {
       Authorization: 'Bearer ' + access,
@@ -84,20 +102,33 @@ export function connection({ access, projectId, signal, fetcher = fetch }) {
       headers.Origin = 'https://www.coze.cn'
       headers.Referer = headers.Origin + '/'
     }
-    const signals = [abort, AbortSignal.timeout(stream ? 600000 : timeout)].filter(Boolean)
-    const response = await fetcher(url.href, {
-      signal: AbortSignal.any(signals),
-      method: payload === undefined ? 'GET' : 'POST',
-      body: typeof payload === 'string' ? payload : JSON.stringify(payload),
-      headers,
-      redirect: 'error',
-    })
+    const pending = new AbortController()
+    const signals = [abort, pending.signal, AbortSignal.timeout(stream ? 600000 : timeout)].filter(Boolean)
+    const timer = stream && setTimeout(() => pending.abort(new Failure(504, '等待扣子响应超时')), 60000)
+    let response
+    try {
+      response = await fetcher(url.href, {
+        signal: AbortSignal.any(signals),
+        method: payload === undefined ? 'GET' : 'POST',
+        body: typeof payload === 'string' ? payload : JSON.stringify(payload),
+        headers,
+        redirect: 'error',
+      })
+    } finally {
+      clearTimeout(timer)
+    }
     if (response.ok && stream && response.headers.get('content-type')?.includes('text/event-stream'))
       return response
     const raw = await response.text()
-    if (!response.ok) throw diagnose(response.status, {})
+    if (!response.ok) {
+      let details
+      try { details = decode(raw) } catch {}
+      const error = diagnose(response.status, details)
+      error.retryable = [408, 500, 502, 503, 504].includes(response.status) && error.status === response.status
+      throw error
+    }
     const parsed = verify(decode(raw))
     if (stream) throw new Failure(502, '扣子未提供事件流')
-    return parsed.data ?? parsed.Data ?? parsed
+    return envelope ? parsed : parsed.data ?? parsed.Data ?? parsed
   }
 }

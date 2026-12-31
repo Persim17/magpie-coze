@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { bridgeInput } from './tool-protocol.mjs'
 import { completion, events } from './inference.mjs'
-import { connection, Failure, fingerprint, requireInput } from './home.mjs'
+import { connection, Failure, fingerprint, readCatalog, requireInput } from './home.mjs'
 
 const modes = new Map([['ask', 1], ['plan', 4], ['agent', 0], ['dangerous_confirm', 2]])
 export function resolveChatMode(value, { toolsActive } = {}) {
@@ -75,8 +75,8 @@ async function openSession(context, mode, signal) {
   const request = connection({ access, fetcher, signal })
   const path = root + projectId + '/'
   const [device, available] = await Promise.all([
-    request('https://www.coze.cn/api/coze_claw/resource/get_frontier_key?aid=1008033'),
-    request(root + 'tools').catch(() => ({})),
+    readCatalog(signal, () => request('https://www.coze.cn/api/coze_claw/resource/get_frontier_key?aid=1008033', undefined, { timeout: 8000 })),
+    request(root + 'tools', undefined, { timeout: 5000 }).catch(() => ({})),
   ])
   signal.throwIfAborted()
   const number = String(device.device_id)
@@ -186,7 +186,7 @@ async function* turn(context, client) {
     }
     const answer = { role: 'assistant', content: '' }
     const calls = []
-    for await (const frame of events(response, signal)) {
+    for await (const frame of events(response, signal, context.idleMs)) {
       signal.throwIfAborted()
       if (/approv|confirm|permission|interrupt|wait_?input/i.test(frame.type))
         throw new Failure(502, '扣子要求网页确认，项目对话已停止')

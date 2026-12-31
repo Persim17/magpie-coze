@@ -237,8 +237,9 @@ export function createLedger({
   }
   async function invoke(kind, model, fn) {
     const a = await auth()
-    const ctx =
-      kind === 'video' ? await resolve(a.access) : { access: a.access }
+    const ctx = kind === 'video' || (kind === 'image' && model)
+      ? await resolve(a.access, kind, model)
+      : { access: a.access }
     const start = clock()
     let b
     try {

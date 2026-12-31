@@ -3,8 +3,8 @@ import { homedir } from 'node:os'
 import { readFile } from 'node:fs/promises'
 import { join, isAbsolute } from 'node:path'
 import { withCli } from './provider/cli.mjs'
-import { resolveProject, MODEL } from './provider/models.mjs'
-import { readInferenceModels } from './provider/inference.mjs'
+import { resolveProject, modelInventory, MODEL } from './provider/models.mjs'
+import { videoModels } from './provider/media.mjs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 const hostAuth = new AsyncLocalStorage()
 export function withMagpieAuth(reader, run) {
@@ -19,10 +19,7 @@ async function readLocalAuth() {
     MODEL
   ]
 }
-export const models = {
-  '2.0': 'doubao-seedance-2-0-260128',
-  '1.5-pro': 'doubao-seedance-1-5-pro-251215',
-}
+export const models = videoModels
 export async function session() {
   let auth
   try {
@@ -46,20 +43,30 @@ export async function cli(args, input, access) {
     run(args, { input, signal: AbortSignal.timeout(180000) }),
   )
 }
-export async function scope(access) {
+export async function scope(access, kind, model) {
   access ??= await token()
   const signal = AbortSignal.timeout(45000)
+  if (model && !(kind === 'video' && Object.values(models).includes(model))) {
+    const { projectId, media } = await modelInventory(access, signal)
+    if (!media[kind]?.some(entry => entry.id === model))
+      throw Error('参数错误，未找到该类型的模型，请用 check 刷新目录。尚未提交任务。')
+    return { access, projectId, signal, model }
+  }
   const projectId = await resolveProject(access, signal)
-  return { access, projectId, signal }
+  return { access, projectId, signal, model }
 }
-export async function check() {
-  const context = await scope()
-  const list = await readInferenceModels(context)
+export async function check({ refresh = false } = {}) {
+  const { llmCount, chat, media, warnings } = await modelInventory(
+    await token(), AbortSignal.timeout(45000), { refresh },
+  )
   return {
     connected: true,
-    llmCount: list.length,
+    llmCount,
+    chat,
+    media,
+    warnings,
     videoRequests: models,
-    note: '只验证扣子项目连接，不代表视频模型已开通。',
+    note: 'account 为账号目录，project 为项目目录，builtin 为内置候选。目录不保证生成权限。图片和视频可按 id 指定，语音使用默认模型。',
   }
 }
 export async function video(
@@ -77,6 +84,7 @@ export async function video(
   context,
 ) {
   const { access, projectId } = context ?? (await scope())
+  const selected = Object.hasOwn(models, model) ? models[model] : context?.model
   const signal = AbortSignal.timeout(45000)
   const url = new URL(
     'https://integration.coze.cn/api/v3/contents/generations/tasks',
@@ -84,7 +92,7 @@ export async function video(
   if (taskId) {
     if (!/^[A-Za-z0-9_-]{1,150}$/.test(taskId)) throw Error('无效任务 ID')
     url.pathname += '/' + taskId
-  } else if (!Object.hasOwn(models, model) || !prompt)
+  } else if (!selected || !prompt)
     throw Error('必须指定模型和提示词')
   url.searchParams.set('project_id', projectId)
   const content = [{ type: 'text', text: prompt }]
@@ -96,7 +104,7 @@ export async function video(
   const body = taskId
     ? undefined
     : JSON.stringify({
-        model: models[model],
+        model: selected,
         content,
         duration,
         resolution,
@@ -134,7 +142,7 @@ export async function video(
   }
   return {
     taskId: data.id ?? taskId,
-    requestedModel: taskId ? undefined : models[model],
+    requestedModel: taskId ? undefined : selected,
     reportedModel: data.model,
     status: data.status ?? 'submitted',
     error:
