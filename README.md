@@ -28,7 +28,7 @@
 magpie plugin add github:Persim17/magpie-coze
 ```
 
-默认安装含本文新功能的主分支。要固定到先前的 [v2.1.1](https://github.com/Persim17/magpie-coze/releases/tag/v2.1.1)（8 个工具，需 Node.js 22.13+），请改用 `magpie plugin add github:Persim17/magpie-coze#v2.1.1`。
+默认安装主分支。要固定到正式版 [v2.2.0](https://github.com/Persim17/magpie-coze/releases/tag/v2.2.0)，请改用 `magpie plugin add github:Persim17/magpie-coze#v2.2.0`。
 
 ### 2. 登录并启用工具
 
