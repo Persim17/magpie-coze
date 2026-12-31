@@ -71,11 +71,15 @@ export async function discoverMedia(context, rows) {
 export async function generateImage(context, { prompt, size, images }, folder) {
   const { model, projectId } = context
   const request = connection({ ...context, signal: undefined })
-  const raw = await request('/api/v3/images/generations?project_id=' + encodeURIComponent(projectId), {
+  const endpoint = new URL('https://integration.coze.cn/api/v3/images/generations')
+  endpoint.searchParams.set('project_id', projectId)
+  const raw = await request(endpoint.href, {
     model, prompt, size, watermark: true, response_format: 'b64_json',
     image: images?.length ? images : undefined,
+    optimize_prompt_options: { mode: 'standard' },
     sequential_image_generation: 'disabled',
-  }, { native: true, timeout: 180000, envelope: true })
+    sequential_image_generation_options: { max_images: 1 },
+  }, { timeout: 180000, envelope: true })
   const result = Array.isArray(raw.data) ? raw : verify(raw.data)
   const output = result.data?.[0]
   const meta = { requestedModel: model, reportedModel: result.model }

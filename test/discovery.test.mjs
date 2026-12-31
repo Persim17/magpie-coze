@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { directModels, modelInventory, route } from '../provider/models.mjs'
+import { directModels, modelInventory, resolveBillingProject, route } from '../provider/models.mjs'
 import { inference } from '../provider/inference.mjs'
-import { withMagpieAuth, check } from '../coze.mjs'
+import { withMagpieAuth, check, video } from '../coze.mjs'
+import { videoModels } from '../provider/media.mjs'
 
 function fixture() {
   const requests = []
@@ -129,6 +130,41 @@ test('optional capability lookup failure never invents media permission', async 
   assert.match(state.warnings[0], /媒体目录/)
 })
 
+test('media billing project preserves wide integer IDs and is cached per project', async () => {
+  const bodies = []
+  let lookups = 0
+  let billing = 0
+  const spaceId = '764148611' + '2560824330'
+  const billingId = '764148611' + '2560824331'
+  const fetcher = async (url, init) => {
+    const endpoint = new URL(url).pathname.split('/').at(-1)
+    if (endpoint === 'get_vibe_project') {
+      lookups++
+      return new Response(
+        '{"code":0,"data":{"project_info":{"project_type":1,"space_id":' + spaceId + '}}}',
+        { headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (endpoint === 'get_or_create_billing_project') {
+      billing++
+      bodies.push(init.body)
+      return new Response(
+        '{"code":0,"data":{"project_id":' + billingId + '}}',
+        { headers: { 'content-type': 'application/json' } },
+      )
+    }
+    throw Error('unexpected request')
+  }
+  const options = { projectId: '12', fetcher }
+  assert.equal(await resolveBillingProject('wide-id', '12', undefined, options),
+    billingId)
+  assert.equal(await resolveBillingProject('wide-id', '12', undefined, options),
+    billingId)
+  assert.deepEqual(bodies, ['{"space_id":' + spaceId + '}'])
+  assert.equal(lookups, 1)
+  assert.equal(billing, 1)
+})
+
 test('check returns only public model metadata without generating content', async () => {
   const original = globalThis.fetch
   const fixed = process.env.COZE_PROJECT_ID
@@ -193,4 +229,20 @@ test('native streaming withholds partial and unauthorized tool calls', async () 
   const emptyReply = await empty.text()
   assert.match(emptyReply, /"code":502/)
   assert.doesNotMatch(emptyReply, /"finish_reason":"stop"/)
+})
+
+test('video marks a definitive HTTP rejection as not submitted', async () => {
+  const original = globalThis.fetch
+  try {
+    globalThis.fetch = async () => Response.json({ msg: 'forbidden' }, { status: 403 })
+    await assert.rejects(
+      video(
+        { prompt: 'test', model: '2.0' },
+        { access: 'demo', projectId: '456', model: videoModels['2.0'] },
+      ),
+      error => error.status === 403 && error.notSubmitted === true,
+    )
+  } finally {
+    globalThis.fetch = original
+  }
 })

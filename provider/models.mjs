@@ -135,7 +135,7 @@ async function projectCatalog(context) {
     space_id: String(space_id), project_id: context.projectId,
     include_inaccessible_models: true, project_type: Number(project_type),
   })
-  return list(data, 'model_list')
+  return { rows: list(data, 'model_list'), spaceId: String(space_id) }
 }
 
 const title = row => [row.display_name, row.show_name, row.model_name, row.name, row.model_id]
@@ -195,8 +195,9 @@ const sources = { project: projectCatalog, native: readInferenceModels }
 async function loadSource(source, context, previous) {
   const now = Date.now()
   try {
-    const rows = await readCatalog(context.signal, () => sources[source](context))
-    return { rows, time: now }
+    const loaded = await readCatalog(context.signal, () => sources[source](context))
+    const rows = Array.isArray(loaded) ? loaded : loaded.rows
+    return { rows, time: now, ...(loaded?.spaceId ? { spaceId: loaded.spaceId } : {}) }
   } catch (error) {
     context.signal?.throwIfAborted()
     if (error.status === 401) throw error
@@ -204,6 +205,31 @@ async function loadSource(source, context, previous) {
       return { ...previous, error, cached: true }
     return { rows: [], error }
   }
+}
+
+export async function resolveBillingProject(access, projectId, signal, options = {}) {
+  requireInput(validId(projectId), '项目编号无效')
+  const state = account(access, projectId)
+  if (state.billing?.expires > Date.now()) return state.billing.id
+  if (!state.billingLoading) {
+    state.billingLoading = (async () => {
+      let spaceId = state.snapshot?.projectId === projectId ? state.snapshot.project.spaceId : null
+      const fetchJson = connection({ access, signal, fetcher: options.fetcher })
+      if (!validId(spaceId)) {
+        const info = await fetchJson('/api/ideserver_api/project/get_vibe_project',
+          '{"project_id":' + projectId + '}')
+        spaceId = String((info.project_info ?? info).space_id)
+      }
+      requireInput(validId(spaceId), '项目缺少空间编号')
+      const result = await fetchJson('/api/ideserver_api/project/' + 'get_or_create_billing_project',
+        '{"space_id":' + spaceId + '}')
+      const id = result?.data?.project_id ?? result?.project_id
+      requireInput(validId(id), '未取得扣子计费项目编号')
+      state.billing = { id: String(id), expires: Date.now() + 300000 }
+      return state.billing.id
+    })().finally(() => { delete state.billingLoading })
+  }
+  return await state.billingLoading
 }
 
 async function refreshCatalog(state, access, signal, options) {

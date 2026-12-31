@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { readFile } from 'node:fs/promises'
 import { join, isAbsolute } from 'node:path'
 import { withCli } from './provider/cli.mjs'
-import { resolveProject, modelInventory, MODEL } from './provider/models.mjs'
+import { modelInventory, resolveBillingProject, resolveProject, MODEL } from './provider/models.mjs'
 import { videoModels } from './provider/media.mjs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 const hostAuth = new AsyncLocalStorage()
@@ -46,14 +46,17 @@ export async function cli(args, input, access) {
 export async function scope(access, kind, model) {
   access ??= await token()
   const signal = AbortSignal.timeout(45000)
+  let projectId
   if (model && !(kind === 'video' && Object.values(models).includes(model))) {
-    const { projectId, media } = await modelInventory(access, signal)
-    if (!media[kind]?.some(entry => entry.id === model))
+    const inventory = await modelInventory(access, signal)
+    if (!inventory.media[kind]?.some(entry => entry.id === model))
       throw Error('参数错误，未找到该类型的模型，请用 check 刷新目录。尚未提交任务。')
-    return { access, projectId, signal, model }
+    projectId = inventory.projectId
   }
-  const projectId = await resolveProject(access, signal)
-  return { access, projectId, signal, model }
+  projectId ??= await resolveProject(access, signal)
+  return {
+    access, projectId: await resolveBillingProject(access, projectId, signal), signal, model,
+  }
 }
 export async function check({ refresh = false } = {}) {
   const { llmCount, chat, media, warnings } = await modelInventory(
@@ -120,15 +123,21 @@ export async function video(
     headers: {
       Authorization: 'Bearer ' + access,
       'Content-Type': 'application/json',
-      'X-Coze-Project-Id': projectId,
-      'X-Coze-Runtime-Platform': 'local',
-      'X-Coze-Project-Env': 'DEV',
     },
   })
   const raw = await r.json().catch(() => null)
   const data = raw?.data ?? raw
+  if (!r.ok) {
+    const error = Error(
+      '扣子视频接口 HTTP ' +
+        r.status +
+        '，未收到有效任务信息，请检查授权和配额。勿自动重试。',
+    )
+    error.status = r.status
+    error.notSubmitted = r.status >= 400 && r.status < 500 && r.status !== 408
+    throw error
+  }
   if (
-    !r.ok ||
     !data ||
     raw.error ||
     (raw.code != null && Number(raw.code) !== 0) ||

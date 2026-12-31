@@ -44,6 +44,7 @@ test('MCP stdio: default and discovered models, single submissions and async vid
     join(plugin, 'models.mjs'),
     `export const MODEL='magpie-coze'
      export async function resolveProject(){return '123'}
+     export async function resolveBillingProject(){return '456'}
      export async function modelInventory(){return {projectId:'123',media:{image:[{id:'image-v2'}],video:[{id:'video-v2'}]}}}`,
   )
   writeFileSync(
@@ -72,17 +73,21 @@ test('MCP stdio: default and discovered models, single submissions and async vid
    if(url.pathname.endsWith('/credit/balance'))return Response.json({code:0,data:{total_remain_normalized:globalThis.credits.toFixed(2)}})
    if(url.pathname.endsWith('/images/generations')){
      const body=JSON.parse(init.body)
-     if(body.model!=='image-v2'||body.response_format!=='b64_json'||!body.watermark)throw Error('wrong image request')
+     if(url.searchParams.get('project_id')!=='456'||init.headers['X-Coze-Project-Id'])throw Error('wrong image project')
+     if(body.model!=='image-v2'||body.response_format!=='b64_json'||!body.watermark||
+       body.optimize_prompt_options?.mode!=='standard'||body.sequential_image_generation_options?.max_images!==1)throw Error('wrong image request')
      appendFileSync(process.env.HOME+'/images','1')
      globalThis.credits-=2
      return Response.json({model:body.model,data:[{b64_json:'iVBORw0KGgo='}]})
    }
    if(url.pathname.endsWith('/tasks')&&init.method==='POST'){
+     if(url.searchParams.get('project_id')!=='456'||init.headers['X-Coze-Project-Id'])throw Error('wrong video project')
      appendFileSync(process.env.HOME+'/submits','1')
      const model=JSON.parse(init.body).model
      return Response.json({id:model==='video-v2'?'new-video':'mock123',model})
    }
    if(url.pathname.endsWith('/tasks/mock123')&&init.method==='GET'){
+     if(url.searchParams.get('project_id')!=='456'||init.headers['X-Coze-Project-Id'])throw Error('wrong status project')
      globalThis.credits=74.77
      return Response.json({id:'mock123',status:'succeeded',model:'mock',usage:{total_tokens:500}})
    }

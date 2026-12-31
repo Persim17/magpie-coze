@@ -14,6 +14,7 @@ const terminal = new Set([
   'cancelled',
   'canceled',
   'unknown',
+  'rejected',
 ])
 const fmt = (n) => n.toFixed(2)
 const nowCN = (t) =>
@@ -30,7 +31,10 @@ function describe(r) {
     state,
     spent = null
   const unclear = r.overlap || r.increase || r.late || r.status === 'unknown'
-  if (!r.finished) {
+  if (r.status === 'rejected') {
+    state = 'rejected'
+    message = '服务端已拒绝请求，未提交生成任务。'
+  } else if (!r.finished) {
     state = 'running'
     message =
       '生成前余额 ' +
@@ -139,6 +143,15 @@ export function createLedger({
     clearTimeout(timers.get(id))
     timers.delete(id)
   }
+  function reject(id) {
+    clear(id)
+    const t = clock()
+    db.prepare(
+      `UPDATE calls SET status='rejected',finished=?,final=initial
+       WHERE id=? AND finished IS NULL`,
+    ).run(t, id)
+    return describe(one(id))
+  }
   function begin(a, kind, model, project, start, b) {
     const id = randomUUID()
     db.exec('BEGIN IMMEDIATE')
@@ -146,7 +159,7 @@ export function createLedger({
       // Include overlapping balance reads and calls awaiting delayed billing.
       const overlap = db
         .prepare(
-          `UPDATE calls SET overlap=1 WHERE owner=? AND
+          `UPDATE calls SET overlap=1 WHERE owner=? AND status!='rejected' AND
         (checked>=? OR (started>=? AND finished IS NULL) OR
         (finished>=? AND (final IS NULL OR initial=final)))`,
         )
@@ -259,12 +272,16 @@ export function createLedger({
     try {
       result = await fn(ctx)
     } catch (e) {
-      const billing = await settle(id, 'unknown').catch(() => null)
+      const rejected = e?.notSubmitted === true ||
+        [400, 401, 403, 404, 405, 406, 409, 410, 413, 415, 422, 429].includes(e?.status)
+      const billing = rejected
+        ? reject(id)
+        : await settle(id, 'unknown').catch(() => null)
       throw Error(
         e.message +
           ' ' +
           (billing?.message ?? '无法核算积分。') +
-          ' 请勿自动重复生成。记录号 ' +
+          (rejected ? ' 已拒绝，未提交。记录号 ' : ' 请勿自动重复生成。记录号 ') +
           id,
       )
     }

@@ -121,6 +121,28 @@ test('delayed reporting, missing debit, balance increase, failures', async (t) =
   )
   assert.equal((await y.ledger.history()).records[0].status, 'unknown')
 })
+test('definitive rejection is not recorded as an uncertain submission', async (t) => {
+  const f = fixture(t)
+  await assert.rejects(
+    () => f.ledger.invoke('image', 'model', async () => {
+      const error = Error('permission denied')
+      error.status = 403
+      throw error
+    }),
+    /已拒绝，未提交/,
+  )
+  const rejected = (await f.ledger.history()).records[0]
+  assert.equal(rejected.status, 'rejected')
+  assert.equal(rejected.state, 'rejected')
+  assert.equal(rejected.netDecrease, 0)
+  assert.equal(f.state.count, 1)
+  const next = await f.ledger.invoke('speech', null, async () => {
+    f.state.credits = 99
+    return { files: ['audio'] }
+  })
+  assert.equal(next.billing.state, 'estimated')
+  assert.equal(next.billing.estimatedSpent, 1)
+})
 test('no stale late deduction or cross-account debit', async (t) => {
   const f = fixture(t)
   await f.ledger.invoke('video', '2.0', submit)

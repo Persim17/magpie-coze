@@ -178,7 +178,8 @@ async function generate(type, input, options, image) {
         ['generate', type, '--stdin', '--output-path', folder, ...options],
         input,
         access,
-      ).catch(() => {
+      ).catch((error) => {
+        if (Number.isInteger(error?.status) && error.status < 500) throw error
         throw Error('扣子 CLI 未返回成功结果，请在扣子中核对状态，勿重复提交。')
       })
       const files = (await readdir(folder)).map((f) => join(folder, f))
