@@ -18,7 +18,7 @@ function host(account) {
   })
 }
 
-test('one plugin exposes chat, sign-in and the same eight tools as stdio', async () => {
+test('one plugin exposes chat, sign-in and the same nine tools as stdio', async () => {
   const hooks = await host()
   const config = {}
   await hooks.config(config)
@@ -26,7 +26,8 @@ test('one plugin exposes chat, sign-in and the same eight tools as stdio', async
   assert.equal(hooks.provider.id, 'magpie-coze')
   assert.equal(hooks.auth.provider, hooks.provider.id)
   assert.equal(hooks.auth.methods[0].authorize, authorize)
-  assert.equal(Object.keys(hooks.tool).length, 8)
+  assert.equal(Object.keys(hooks.tool).length, 9)
+  assert.equal(definitions.credit_estimate.readOnlyHint, true)
   assert.deepEqual(Object.keys(hooks.tool), Object.keys(definitions))
   await assert.rejects(hooks.tool.check.execute({}), /登录 magpie-coze/)
   await assert.rejects(

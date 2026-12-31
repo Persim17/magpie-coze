@@ -38,9 +38,10 @@ export async function session() {
 export async function token() {
   return (await session()).access
 }
-export async function cli(args, input, access) {
+export async function cli(args, input, access, abort) {
+  const signal = AbortSignal.any([AbortSignal.timeout(180000), abort].filter(Boolean))
   return withCli(access ?? (await token()), (run) =>
-    run(args, { input, signal: AbortSignal.timeout(180000) }),
+    run(args, { input, signal }),
   )
 }
 export async function scope(access, kind, model) {

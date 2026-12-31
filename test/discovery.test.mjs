@@ -146,8 +146,8 @@ test('media billing project preserves wide integer IDs and is cached per project
   const bodies = []
   let lookups = 0
   let billing = 0
-  const spaceId = '764148611' + '2560824330'
-  const billingId = '764148611' + '2560824331'
+  const spaceId = String(2n ** 60n + 1n)
+  const billingId = String(2n ** 60n + 2n)
   const fetcher = async (url, init) => {
     const endpoint = new URL(url).pathname.split('/').at(-1)
     if (endpoint === 'get_vibe_project') {

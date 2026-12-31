@@ -41,4 +41,4 @@ jobs:
         with:
           bun-version: ${{ matrix.bun }}
       - if: matrix.bun != null
-        run: bun test test/plugin.test.mjs test/provider.test.mjs test/ledger.test.mjs test/discovery.test.mjs
+        run: bun test test/plugin.test.mjs test/provider.test.mjs test/ledger.test.mjs test/discovery.test.mjs test/runtime.test.mjs test/references.test.mjs

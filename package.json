@@ -54,8 +54,8 @@
     "name": "Magpie Coze · 扣子",
     "icon": "https://raw.githubusercontent.com/Persim17/magpie-coze/main/assets/icon.svg",
     "summary": {
-      "zh": "一次登录扣子中国站，即可使用对话模型和 8 个 MCP 工具。用 Seedance 生成视频，制作图片和语音，查看积分余额与每次生成的估计消耗。",
-      "en": "Sign in to Coze China for chat and 8 MCP tools. Create Seedance videos, images and speech, check your credit balance and see estimated costs per generation."
+      "zh": "一次登录扣子中国站，使用对话模型和 9 个 MCP 工具。用本地参考图生成图片和视频，合成语音，预估积分，接收视频完成通知。",
+      "en": "Sign in to Coze China for chat and 9 MCP tools. Use local images, generate images, video and speech, estimate credit costs and get video completion alerts."
     },
     "maxConcurrency": 4
   }

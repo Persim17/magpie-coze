@@ -49,6 +49,87 @@ function fixture(t, options = {}) {
   }
 }
 const submit = async () => ({ status: 'submitted', taskId: 'vid' })
+test('cancellation during upload prevents submission and leaves no billing row', async t => {
+  const f = fixture(t)
+  const controller = new AbortController()
+  let calls = 0
+  await assert.rejects(f.ledger.invoke('video', 'model', async () => {
+    calls++
+    return submit()
+  }, { prepare: async () => controller.abort(), signal: controller.signal }), /abort/i)
+  assert.equal(calls, 0)
+  assert.equal((await f.ledger.history()).records.length, 0)
+})
+test('enabled video notifies once after restart despite concurrent checks and notifier failure', async t => {
+  const notifications = []
+  const f = fixture(t, { notify: async (...args) => {
+    notifications.push(args)
+    throw Error('unavailable')
+  } })
+  await f.ledger.invoke('video', 'model', submit, { notify: true })
+  f.restart()
+  f.state.task = 'running'
+  await f.ledger.status('vid')
+  assert.equal(notifications.length, 0)
+  f.state.task = 'succeeded'
+  f.state.credits = 90
+  const [result] = await Promise.all([f.ledger.status('vid'), f.ledger.status('vid')])
+  assert.equal(result.billing.estimatedSpent, 10)
+  f.restart()
+  await f.ledger.status('vid')
+  assert.deepEqual(notifications, [['succeeded', 'vid']])
+})
+test('video failures notify only the owning account and respect opt-out', async t => {
+  const messages = []
+  const f = fixture(t, { notify: async state => messages.push(state) })
+  await f.ledger.invoke('video', 'model', submit, { notify: true })
+  f.state.owner = 'other'
+  f.state.task = 'failed'
+  await f.ledger.status('vid')
+  await f.ledger.invoke('video', 'model', submit, { notify: false })
+  await f.ledger.status('vid')
+  assert.deepEqual(messages, [])
+  f.state.owner = 'a'
+  await f.ledger.status('vid')
+  assert.deepEqual(messages, ['failed'])
+})
+test('preflight uses only recent, reliable debits with matching account, model and settings', async t => {
+  const f = fixture(t)
+  const profile = '2K:0'
+  const estimate = () => f.ledger.estimate('image', 'art', profile)
+  const add = async (cost, model = 'art', key = profile) =>
+    f.ledger.invoke('image', model, async () => {
+      f.state.credits -= cost
+      return {}
+    }, { profile: key })
+  await add(9)
+  f.delay(31 * 86400000)
+  await add(8, 'other')
+  await add(7, 'art', '1.5K:0')
+  await add(6, 'art', null)
+  assert.equal((await estimate()).estimatedCredits, null)
+  await add(3)
+  await add(2)
+  await add(0)
+  f.restart()
+  const before = (await f.ledger.history()).records.length
+  const result = await estimate()
+  assert.equal(result.samples, 2)
+  assert.equal(result.estimatedCredits, 2.5)
+  assert.deepEqual(result.range, [2, 3])
+  assert.equal((await f.ledger.history()).records.length, before)
+  f.state.owner = 'b'
+  assert.equal((await estimate()).samples, 0)
+})
+test('overlapping generations do not teach preflight unreliable prices', async t => {
+  const f = fixture(t)
+  await f.ledger.invoke('video', '2.0', submit)
+  await f.ledger.invoke('image', 'art', async () => {
+    f.state.credits -= 3
+    return {}
+  }, { profile: '2K:0' })
+  assert.equal((await f.ledger.estimate('image', 'art', '2K:0')).samples, 0)
+})
 test('video survives restart and duplicate status queries without re-billing', async (t) => {
   const f = fixture(t)
   const created = await f.ledger.invoke('video', '2.0', submit)

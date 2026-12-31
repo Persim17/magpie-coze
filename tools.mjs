@@ -6,6 +6,8 @@ import { createLedger } from './ledger.mjs'
 import { check, cli, video, models } from './coze.mjs'
 import { balance, usage } from './billing.mjs'
 import { saveVideo } from './save.mjs'
+import { localImage, references, secureUrl } from './provider/references.mjs'
+import { canNotify } from './provider/notify.mjs'
 import { generateImage } from './provider/media.mjs'
 const root = join(homedir(), 'Downloads', 'Coze-Media')
 
@@ -31,7 +33,7 @@ function tool(name, description, args, run, readOnlyHint = false) {
             parsed.error.issues.map((e) => e.path.join('.')).join(', '),
         )
       try {
-        return await run(parsed.data)
+        return await run(parsed.data, ctx.abort)
       } catch (e) {
         const detail = String(e.message)
           .replaceAll(homedir(), '~')
@@ -47,20 +49,59 @@ function tool(name, description, args, run, readOnlyHint = false) {
   }
 }
 const prompt = z.string().trim().min(1).max(6000)
-const ref = z
-  .string()
-  .url()
-  .regex(/^https:\/\//)
-  .refine((s) => {
-    try {
-      const u = new URL(s)
-      return !u.username && !u.password
-    } catch {
-      return false
-    }
-  })
-  .describe('公开 HTTPS 图片地址')
+const ref = z.string().refine(value => secureUrl(value) || localImage(value))
+  .describe('HTTPS 图片地址或本机 PNG/JPEG/WebP 绝对路径（每张最多 10 MiB）')
+const allowUpload = z.boolean().default(false)
+  .describe('仅在用户同意把指定本地图片上传到扣子后才设为 true')
+function prepareReferences(args, signal, keys) {
+  const items = keys ? keys.map(key => args[key]) : args.images ?? []
+  if (!args.allowUpload && items.some(item => item && localImage(item)))
+    throw Error('本地参考图需用户同意上传至扣子，再设 allowUpload=true。尚未提交。')
+  return async ({ access }) => {
+    const urls = await references(items, args.allowUpload,
+      path => cli(['file', 'upload', path], undefined, access, signal))
+    if (keys) keys.forEach((key, i) => { args[key] = urls[i] })
+    else args.images = urls
+  }
+}
 const modelId = z.string().regex(/^[\w.-]{1,128}$/)
+const duration = z.number().int().min(4).max(12)
+const resolution = z.enum(['480p', '720p', '1080p'])
+const ratio = z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'])
+const size = z.enum(['1.5K', '2K'])
+const videoModel = id => Object.hasOwn(models, id) ? models[id] : id
+function profile(kind, args, references) {
+  if (kind === 'speech') return String(args.characters)
+  if (kind === 'image') return [args.size ?? '2K', references].join(':')
+  return [args.duration ?? 4, args.resolution ?? '480p', args.ratio ?? '16:9',
+    args.audio ?? false, references].join(':')
+}
+tool(
+  'credit_estimate',
+  '生成前只读估费。用本机当前账号近 30 天同模型、同规格记录估算积分，不上传、不生成。无样本时请明确告知用户。视频和图片传参考图数量，语音传字符数。',
+  {
+    kind: z.enum(['image', 'video', 'speech']),
+    model: modelId.optional(),
+    duration: duration.optional(), resolution: resolution.optional(),
+    ratio: ratio.optional(), audio: z.boolean().optional(), size: size.optional(),
+    references: z.number().int().min(0).max(4).optional().describe('图片参考图数，或视频首尾帧数（0–2）'),
+    characters: z.number().int().min(1).max(6000).optional().describe('语音必填，去掉首尾空白后的字符数'),
+  },
+  args => {
+    const { kind, references = 0 } = args
+    const allowed = {
+      image: ['model', 'size', 'references'],
+      video: ['model', 'duration', 'resolution', 'ratio', 'audio', 'references'],
+      speech: ['characters'],
+    }
+    if (Object.keys(args).some(k => k !== 'kind' && !allowed[kind].includes(k)) ||
+        (kind === 'video' && references > 2) || (kind === 'speech' && !args.characters))
+      throw Error('估费参数与媒体类型不符，语音需要 characters。')
+    const model = kind === 'video' ? videoModel(args.model ?? '2.0') : args.model
+    return getLedger().estimate(kind, model, profile(kind, args, references))
+  },
+  true,
+)
 tool('check', '检查登录并列出聊天、图片、视频和语音模型。只读，不生成内容。', {
   refresh: z.boolean().default(false).describe('跳过缓存，重新读取模型目录'),
 }, check, true)
@@ -104,28 +145,36 @@ tool(
 )
 tool(
   'video_create',
-  '用扣子额度提交一次 Seedance 视频任务，需用户授权。默认 2.0，不回退。返回 taskId，必须每隔 15 秒用 video_status 查到结束，勿重复提交。' +
+  '请先用 credit_estimate 估费。经授权仅提交一次 Seedance 视频，默认 2.0，不回退。保留 taskId，后台自动查询；用户只需通知时无需轮询。下载用 video_status。' +
     report,
   {
     prompt,
     model: modelId.default('2.0').describe('2.0、1.5-pro 或 check 返回的 media.video 中的 id'),
-    duration: z.number().int().min(4).max(12).default(4),
-    resolution: z.enum(['480p', '720p', '1080p']).default('480p'),
-    ratio: z
-      .enum(['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'])
-      .default('16:9'),
+    duration: duration.default(4),
+    resolution: resolution.default('480p'),
+    ratio: ratio.default('16:9'),
     audio: z.boolean().default(false),
+    notify: z.boolean().default(true).describe('任务结束时尝试发送本机桌面通知'),
+    allowUpload,
     firstFrame: ref.optional(),
     lastFrame: ref.optional(),
   },
-  async (args) => {
+  async (args, signal) => {
     if (args.lastFrame && !args.firstFrame)
       throw Error('使用尾帧时请同时提供首帧')
+    const prepare = prepareReferences(args, signal, ['firstFrame', 'lastFrame'])
     const result = await getLedger().invoke(
       'video',
-      Object.hasOwn(models, args.model) ? models[args.model] : args.model,
+      videoModel(args.model),
       (ctx) => video(args, ctx),
+      {
+        profile: profile('video', args, [args.firstFrame, args.lastFrame].filter(Boolean).length),
+        prepare, signal,
+        notify: args.notify && canNotify,
+      },
     )
+    result.notification = !args.notify ? 'off' : !canNotify ? 'unsupported'
+      : result.taskId ? 'requested' : 'unavailable'
     if (result.taskId) {
       try {
         await mkdir(root, { recursive: true, mode: 0o700 })
@@ -165,18 +214,22 @@ tool(
     return result
   },
 )
-async function generate(type, input, options, image) {
+async function generate(kind, args, signal) {
+  const image = kind === 'image'
+  const prepare = image ? prepareReferences(args, signal) : undefined
   await mkdir(root, { recursive: true, mode: 0o700 })
-  const folder = await mkdtemp(join(root, type + '-'))
+  const folder = await mkdtemp(join(root, image ? 'image-' : 'audio-'))
   return getLedger().invoke(
-    type === 'audio' ? 'speech' : 'image',
-    image?.model ?? null,
+    kind,
+    args.model ?? null,
     async (context) => {
-      if (type === 'image') return generateImage(context, image, folder)
+      if (image) return generateImage(context, args, folder)
       const { access } = context
       const result = await cli(
-        ['generate', type, '--stdin', '--output-path', folder, ...options],
-        input,
+        ['generate', 'audio', '--stdin', '--output-path', folder,
+          '--speech-rate', String(args.rate),
+          ...(args.speaker ? ['--speaker', args.speaker] : [])],
+        args.text,
         access,
       ).catch((error) => {
         if (Number.isInteger(error?.status) && error.status < 500) throw error
@@ -191,27 +244,27 @@ async function generate(type, input, options, image) {
             url: result?.url ?? result?.data?.[0]?.url,
           }
     },
+    image
+      ? { profile: profile('image', args, args.images?.length ?? 0), prepare, signal }
+      : { profile: profile('speech', { characters: [...args.text].length }), signal },
   )
 }
 tool(
   'image',
-  '通过扣子生成图片或参考图生图，会消耗额度，需用户授权。返回本地文件。' +
+  '请先用 credit_estimate 估费。通过扣子生成图片或参考图生图，会消耗额度，需用户授权。返回本地文件。' +
     report,
   {
     prompt,
     model: modelId.optional().describe('可选，使用 check 返回的 media.image 中的 id；省略则使用账号可用目录中的首个图片模型'),
-    size: z.enum(['1.5K', '2K']).default('2K'),
+    size: size.default('2K'),
+    allowUpload,
     images: z.array(ref).max(4).optional(),
   },
-  (args) =>
-    generate('image', args.prompt, [
-      '--size', args.size,
-      ...(args.images ?? []).flatMap(url => ['--image', url]),
-    ], args),
+  (args, signal) => generate('image', args, signal),
 )
 tool(
   'speech',
-  '通过扣子进行文字转语音，保存 MP3。会消耗额度，需用户授权。' + report,
+  '请先用 credit_estimate 估费。通过扣子进行文字转语音，保存 MP3。会消耗额度，需用户授权。' + report,
   {
     text: prompt,
     speaker: z
@@ -220,10 +273,5 @@ tool(
       .optional(),
     rate: z.number().int().min(-50).max(100).default(0),
   },
-  ({ text, speaker, rate }) =>
-    generate('audio', text, [
-      '--speech-rate',
-      String(rate),
-      ...(speaker ? ['--speaker', speaker] : []),
-    ]),
+  (args, signal) => generate('speech', args, signal),
 )

@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { session, scope, video } from './coze.mjs'
 import { snapshot } from './billing.mjs'
+import { notifyVideo } from './provider/notify.mjs'
 
 const terminal = new Set([
   'succeeded',
@@ -97,6 +98,7 @@ export function createLedger({
   read = snapshot,
   resolve = scope,
   query = video,
+  notify = notifyVideo,
   clock = Date.now,
   wait = sleep,
   auto = true,
@@ -112,7 +114,9 @@ export function createLedger({
       initial REAL NOT NULL, buckets TEXT NOT NULL, finished INTEGER, checked INTEGER, final REAL,
       overlap INTEGER DEFAULT 0, increase INTEGER DEFAULT 0, late INTEGER DEFAULT 0,
       UNIQUE(owner,task));
-    CREATE INDEX IF NOT EXISTS calls_owner ON calls(owner,started);`)
+    CREATE INDEX IF NOT EXISTS calls_owner ON calls(owner,started);
+    CREATE TABLE IF NOT EXISTS call_options(
+      id TEXT PRIMARY KEY REFERENCES calls(id), profile TEXT, notify INTEGER NOT NULL DEFAULT 0);`)
   const one = (id) => db.prepare('SELECT * FROM calls WHERE id=?').get(id)
   const byTask = (owner, task) =>
     db.prepare('SELECT * FROM calls WHERE owner=? AND task=?').get(owner, task)
@@ -152,7 +156,7 @@ export function createLedger({
     ).run(t, id)
     return describe(one(id))
   }
-  function begin(a, kind, model, project, start, b) {
+  function begin(a, kind, model, project, start, b, options) {
     const id = randomUUID()
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -178,6 +182,8 @@ export function createLedger({
         JSON.stringify(b.buckets ?? []),
         +!!overlap,
       )
+      db.prepare('INSERT INTO call_options(id,profile,notify) VALUES(?,?,?)')
+        .run(id, options.profile ?? null, +(kind === 'video' && !!options.notify))
       db.exec('COMMIT')
     } catch (e) {
       db.exec('ROLLBACK')
@@ -198,10 +204,15 @@ export function createLedger({
   async function finish(id, status) {
     clear(id)
     const t = clock()
-    db.prepare(
+    const { changes } = db.prepare(
       'UPDATE calls SET status=?,finished=? WHERE id=? AND finished IS NULL',
     ).run(status, t, id)
     let r = one(id)
+    // Only the process that transitioned this task to terminal may send a notification.
+    if (changes && r.kind === 'video' && r.task && !['unknown', 'rejected'].includes(status) &&
+        db.prepare('SELECT notify FROM call_options WHERE id=?').get(id)?.notify) {
+      try { await notify(status, r.task) } catch {}
+    }
     if (r.final != null && (r.final !== r.initial || r.overlap || r.increase))
       return describe(r)
     if (t - r.finished > 2 * minute) return describe(r)
@@ -248,11 +259,37 @@ export function createLedger({
       schedule(id, 15000)
     return describe(r)
   }
-  async function invoke(kind, model, fn) {
+  async function estimate(kind, model, profile) {
+    const a = await auth()
+    if (kind === 'image' && !model) model = (await resolve(a.access, kind)).model
+    const rows = db.prepare(`
+      SELECT initial,final FROM calls JOIN call_options USING(id)
+      WHERE owner=? AND kind=? AND model IS ? AND profile=? AND started>=?
+        AND status='succeeded' AND finished IS NOT NULL AND final<initial
+        AND overlap=0 AND increase=0 AND late=0
+      ORDER BY started DESC LIMIT 20`)
+      .all(a.owner, kind, model ?? null, profile, clock() - 30 * 86400000)
+    const costs = rows.map(r => net(r.initial, r.final)).filter(n => n > 0).sort((a, b) => a - b)
+    const samples = costs.length
+    const mid = Math.floor(samples / 2)
+    const estimatedCredits = !samples ? null : samples % 2 ? costs[mid]
+      : Math.round((Math.round(costs[mid - 1] * 100) + Math.round(costs[mid] * 100)) / 2) / 100
+    return {
+      kind, model: model ?? null, samples, estimatedCredits,
+      range: samples ? [costs[0], costs.at(-1)] : null,
+      message: samples
+        ? `近 30 天本机同规格 ${samples} 笔，预计 ${fmt(estimatedCredits)} 积分（中位数），实际扣费以扣子账单为准。`
+        : '近 30 天本机没有可信的同规格记录，无法估费，不代表免费。请先确认再生成。',
+    }
+  }
+  async function invoke(kind, model, fn, options = {}) {
     const a = await auth()
     const ctx = kind === 'video' || kind === 'image'
       ? await resolve(a.access, kind, model)
       : { access: a.access }
+    options.signal?.throwIfAborted()
+    await options.prepare?.(ctx)
+    options.signal?.throwIfAborted()
     const start = clock()
     let b
     try {
@@ -267,7 +304,8 @@ export function createLedger({
         )
       }
     }
-    const id = begin(a, kind, model, ctx.projectId, start, b)
+    options.signal?.throwIfAborted()
+    const id = begin(a, kind, ctx.model ?? model, ctx.projectId, start, b, options)
     let result
     try {
       result = await fn(ctx)
@@ -370,6 +408,7 @@ export function createLedger({
   }
   return {
     invoke,
+    estimate,
     status,
     history,
     close() {
