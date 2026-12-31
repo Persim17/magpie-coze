@@ -1,6 +1,6 @@
 {
   "name": "magpie-coze",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "magpie-coze · Coze for Magpie with OAuth, chat, Seedance, images, speech and credit tracking",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",

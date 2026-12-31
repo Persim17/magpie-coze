@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 
 import { definitions } from './tools.mjs'
-const server = new McpServer({ name: 'magpie-coze', version: '2.1.0' })
+const server = new McpServer({ name: 'magpie-coze', version: '2.1.1' })
 for (const [
   name,
   { description, args, execute, readOnlyHint },
